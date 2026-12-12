@@ -196,9 +196,13 @@ class Car:
                                  if service not in subscribed_services)
     if self.slc_replay:
       subscribed_services.append('slcState')
-    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'] + icbm_ignored,
-                                  ignore_valid=['autoSteeringLearning'] + icbm_ignored,
-                                  ignore_avg_freq=['autoSteeringLearning'] + icbm_ignored)
+    # Drive with Load (Honda): the plan source decides whether the mode may reshape the plan; optional input
+    from openpilot.starpilot.car.honda import drive_with_load_caller
+    self.dwl_on = drive_with_load_caller.subscribe(subscribed_services)
+    dwl_ignored = [drive_with_load_caller.SERVICE] if self.dwl_on else []
+    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'] + icbm_ignored + dwl_ignored,
+                                  ignore_valid=['autoSteeringLearning'] + icbm_ignored + dwl_ignored,
+                                  ignore_avg_freq=['autoSteeringLearning'] + icbm_ignored + dwl_ignored)
     self.slc_cruise_event_id = 0
     self.slc_producer_session = uuid.uuid4().hex
     self.slc_receipts: list[tuple[str, object, float, float, int]] = []
@@ -1897,6 +1901,9 @@ class Car:
       if self.icbm_on:
         from openpilot.starpilot.car.honda.icbm_caller import update as update_icbm
         update_icbm(self, CS, CC, now_nanos)
+      if self.dwl_on:
+        from openpilot.starpilot.car.honda.drive_with_load_caller import update as update_drive_with_load
+        update_drive_with_load(self)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:

@@ -38,7 +38,7 @@ OVERSPEED_MAX_DECEL = DEADBAND_OVERSPEED_MAX_DECEL
 RAMP_RATE = 0.4
 # A ceiling (curve speed, speed limit, navigation) lowering the cruise speed under the driver's set speed by more than
 # this turns the dead zone off: those slowdowns travel through the cruise candidate and must reach the car unchanged
-CEILING_TOL = 0.3  # m/s
+CEILING_TOL = 0.05  # m/s (rounding only: a ceiling just under the set speed is still a ceiling)
 
 
 def enabled_for(CP, flag_path: str = DRIVE_WITH_LOAD_FLAG) -> bool:

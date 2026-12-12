@@ -55,10 +55,12 @@ def test_ceiling_turns_it_off_and_band_follows_driver_set_speed():
   v_set = 70 * MPH
   # a curve or speed-limit ceiling 5 mph under the set: the raw error passes, no dead zone
   assert abs(CruiseDeadband(True, "narrow").error(65 * MPH, 66 * MPH, True, DT, v_set=v_set) - (-1 * MPH)) < 1e-9
+  # even a ceiling only 0.25 m/s under the set is a ceiling (it would otherwise hold back up to a -1.2 stock trim)
+  assert abs(CruiseDeadband(True, "narrow").error(v_set - 0.25, v_set + 1.5, True, DT, v_set=v_set) - (-1.75)) < 1e-9
   # a ceiling inside the tolerance keeps the dead zone, measured from the driver's set speed like the car side
   speed_error = band_for(v_set, "narrow").above + 0.5
   db = CruiseDeadband(True, "narrow")
-  got = _settle(db, v_set, v_set + speed_error, v_cruise=v_set - 0.25)
+  got = _settle(db, v_set, v_set + speed_error, v_cruise=v_set - 0.03)
   assert abs(got - deadband_cruise_request(speed_error, band_for(v_set, "narrow"))) < 1e-9
 
 

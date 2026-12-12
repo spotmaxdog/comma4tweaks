@@ -51,6 +51,7 @@ BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
 BOSCH_A_LAUNCH_FREEZE_S = 1.0        # s; the launch window ends this long after vEgo first exceeds BOSCH_A_LAUNCH_MOVE_V
 BOSCH_A_LAUNCH_MOVE_V = 0.3          # m/s; the car counts as moving once vEgo first exceeds this
 BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while the window is open
+CRUISE_SOURCE_DWELL_S = 0.5          # s of cruise plan source before Drive with Load reshapes the plan
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -179,6 +180,10 @@ class BoschLongitudinal:
     self.coast = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
     self.coast_enabled = False
     self.coast_mode = MODE_PASS
+    # The planner's plan source, handed in by card (openpilot/starpilot/car/honda/drive_with_load_caller.py) before each
+    # apply. Drive with Load reshapes only a plan the cruise candidate made; anything else (lead, e2e, unknown) is stock.
+    self.plan_source = None
+    self.cruise_source_s = 0.0
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -204,6 +209,9 @@ class BoschLongitudinal:
       if not self.coast_enabled:
         self.coast.reset()
         self.coast_mode = MODE_PASS
+
+  def set_plan_source(self, source: str | None):
+    self.plan_source = source
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -276,15 +284,22 @@ class BoschLongitudinal:
     brakes_allowed = True
     if self.coast_enabled:
       # a driver press counts as inactive, so the mode resets instead of resuming where it left off
+      # only a cruise-sourced plan: a lead, the e2e model or an unknown source runs the stock path unchanged. The mode
+      # engages after CRUISE_SOURCE_DWELL_S of cruise (in experimental mode min() can alternate cruise/e2e frame to
+      # frame) and drops on the first frame of anything else
+      self.cruise_source_s = self.cruise_source_s + 2 * DT_CTRL if self.plan_source == "cruise" else 0.0
       coast_target, brakes_allowed = self.coast.update(
         gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed,
-        CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed, actuators.longControlState,
+        CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and self.cruise_source_s >= CRUISE_SOURCE_DWELL_S,
+        actuators.longControlState,
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))
       self.coast_mode = self.coast.mode
       if coast_target != gas_pedal_force:
-        # ACCEL_COMMAND (and the learner's plan) becomes the accel the force target implies: plan - aEgo stays a fair gas error
-        self.accel += coast_target - gas_pedal_force
+        if not brakes_allowed:
+          # ACCEL_COMMAND (and the learner's plan) becomes the accel the force target implies: plan - aEgo stays a fair
+          # gas error. On a brake frame it stays the plan's: the ACC brakes to it, and only the brake edge sees the target
+          self.accel += coast_target - gas_pedal_force
         gas_pedal_force = coast_target
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       # GLIDE sends a fixed gas, not the lookup's: plan - aEgo there says nothing about the gas factor
@@ -335,8 +350,16 @@ class BoschLongitudinal:
       # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
       self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)
     stopping = actuators.longControlState == LongCtrlState.stopping
-    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive) and brakes_allowed
+    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, brakes_allowed)
     self.bosch_last_gas = self.gas
+    if self.coast_enabled:
+      # the declutch learner sees the force the gas actually asks for (after the ramps), not the mode's target
+      if self.bosch_braking:
+        commanded = gas_pedal_force
+      else:
+        commanded = float(np.interp(self.gas, self.params.BOSCH_GAS_LOOKUP_V, self.params.BOSCH_GAS_LOOKUP_BP)) / max(launch_factor, 0.1)
+      self.coast.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None),
+                                   bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed))
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
@@ -363,8 +386,14 @@ class BoschLongitudinal:
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
-  def _update_braking(self, gas_pedal_force, stopping, long_active):
-    """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
+  def _update_braking(self, gas_pedal_force, stopping, long_active, brakes_allowed=True):
+    """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas).
+    brakes_allowed False (a Drive with Load glide/load frame): no request, and the edge is reset so it holds no phantom
+    brake (its 1.5 s hold, then a release gas ramp nobody planned) while the mode drives."""
+    if not brakes_allowed:
+      if self.brake_edge is not None:
+        self.brake_edge.reset()
+      return False
     if self.brake_edge is None:
       return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)

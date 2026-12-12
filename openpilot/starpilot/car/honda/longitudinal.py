@@ -7,6 +7,8 @@ from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 # Records which learner version the saved Honda gas/wind factors belong to (ns used /data/honda_learner_meta.json;
 # a separate file so ns's record cannot vouch for factors learned under star7's math).
 LEARNER_META_PATH = "/data/star7_honda_gas_learner.json"
+# Drive with Load's learned declutch (lockup) force per speed (opendbc/car/honda/bosch_coast.py DeclutchLearner)
+DECLUTCH_MAP_PATH = "/data/honda_declutch_map.json"
 DRIVE_WITH_LOAD_FLAG = "/data/honda_drive_with_load"
 DRIVE_WITH_LOAD_PROFILES = ("narrow", "wide", "city")
 
@@ -31,7 +33,7 @@ def _meta_matches(path, version):
 
 
 class BoschLearningParams:
-  def __init__(self, params, owner, meta_path=LEARNER_META_PATH):
+  def __init__(self, params, owner, meta_path=LEARNER_META_PATH, declutch_path=DECLUTCH_MAP_PATH):
     self.params = params
     self.owner = owner
     factors = []
@@ -59,8 +61,18 @@ class BoschLearningParams:
         pass
     owner.set_factors(*factors)
     self.saved = (owner.bosch_gas_factor, owner.bosch_wind_factor)
+    # Drive with Load: the declutch map carries over between drives
+    self.declutch_path = declutch_path
+    self.declutch = getattr(getattr(owner, "coast", None), "declutch", None)
+    if self.declutch is not None:
+      try:
+        with open(declutch_path) as f:
+          self.declutch.load(json.load(f))
+      except (OSError, ValueError):
+        pass
 
   def persist(self, frame):
+    self.persist_declutch(frame)
     if frame > 0 and frame % 6000 == 0:
       # Learning only moves while openpilot drives the pedals; skip rewriting unchanged values.
       factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)
@@ -69,6 +81,18 @@ class BoschLearningParams:
       self.params.put("HondaGasFactorParams", factors[0])
       self.params.put("HondaWindFactorParams", factors[1])
       self.saved = factors
+
+  def persist_declutch(self, frame):
+    if self.declutch is None or not self.declutch.changed or frame <= 0 or frame % 6000 != 0:
+      return
+    try:
+      tmp = self.declutch_path + ".tmp"
+      with open(tmp, "w") as f:
+        json.dump(self.declutch.to_dict(), f)
+      os.replace(tmp, self.declutch_path)
+      self.declutch.changed = False
+    except OSError:
+      pass
 
 
 class BoschLaunchTunePreference:

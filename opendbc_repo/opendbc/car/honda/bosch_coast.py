@@ -20,14 +20,16 @@ Two speed bands, chosen by the set speed (band_for): the city band below HIGHWAY
 where the goal is the Honda two-motor hybrid's direct drive: the lockup clutch engaged and the engine near its efficient
 load. On the highway:
   - the band is wider (two profiles, HIGHWAY_PROFILES: -5/+3 mph default, -7/+4 wide) and its floor never goes under HIGHWAY_FLOOR (55 mph)
-  - the cap is the flat road load plus HIGHWAY_CAP_HEADROOM, under HIGHWAY_CAP_MAX, and LockupTrim lowers it whenever the
-    engine leaves the lockup ratio by revving up (a kickdown to serial mode) while LOAD sits at the cap
+  - the cap is DWL_FRACTION (85 %) of the declutch force at this speed, which DeclutchLearner learns from the car's own
+    kickdowns out of lockup (engine rpm leaving the locked ratio upward under load) and from lockup holding under load
   - over the set speed by HIGHWAY_GLIDE_ABOVE the car glides back down instead of holding the extra speed with load
   - the over-speed hold starts just past the band top (HIGHWAY_OVERSPEED_MARGIN) and the planner's ask there is small, so
     it is pedal-up regen and light brake requests (regen-only below about -0.5 m/s^2 on route 00000005--252bea28c6)
-Safety: any slowdown deeper than the cruise ask (a lead, a curve) brakes on the same frame and at the same force threshold
-as without the mode, a gentler one is a zero-torque glide (more decel than the stock gas lookup gives it), and the
-driver's pedals end the mode.
+Safety: the mode reshapes only a plan the cruise candidate made (BoschLongitudinal passes active=False for any other plan
+source: a lead, the e2e model, a stop, or an unknown or stale source), so every non-cruise plan takes the stock gas/brake
+path unchanged, brake hold included. Within cruise plans, any slowdown deeper than the dead zone's own ask (a ceiling the
+dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide, and the driver's pedals
+end the mode.
 """
 from dataclasses import dataclass
 
@@ -110,17 +112,21 @@ def deadband_cruise_request(speed_error: float, band: Band) -> float:
   if speed_error <= band.above:
     return 0.0
   return max(-DEADBAND_OVERSPEED_MAX_DECEL, -DEADBAND_OVERSPEED_GAIN * (speed_error - band.above))
-# Once braking has passed through, the mode takes over again only after the ask eases above this and the speed is
-# back under the band top (hysteresis: the brake and the glide must not alternate frame to frame). Without the old
-# "or cruise trim" exit, a descent steeper than road load holds at the band top on regen instead of cycling brake/glide
-# every ~4 s (4-6 % at 70 mph in the review's closed-loop model).
-BRAKE_RESUME_FORCE = -0.10
+# GLIDE starts at a plan force of 0 and gives way to LOAD only above GLIDE_EXIT_FORCE (hysteresis: on a grade where road
+# load and the downhill cancel, frame noise flipped LOAD/GLIDE hundreds of times a minute, the gas jumping 30 <-> 145).
+GLIDE_EXIT_FORCE = 0.03
+# The over-speed hold (braking) lets go - into a glide, or out of braking once under the band top - only when the car
+# would slow by itself in a glide: the ask's force above GLIDE_EXIT_FORCE (drag beats the grade). At -0.10 or -0.05 the
+# hold let go at the band top of any descent within ~0.1 of road load, the glide sped the car back over, and it braked
+# again every ~10 s (3.5-4.25 % at 70 mph: 5-7 onsets a minute); with the learned wind factor in the force the release
+# point also drifted. Now the ACC holds the plan's ~0 accel at the band top on regen until the grade eases.
+BRAKE_RESUME_FORCE = GLIDE_EXIT_FORCE
 # Brake/glide threshold for any slowdown: under OVERSPEED_GLIDE_FORCE (the Bosch-A brake request's own on threshold,
 # bosch_longitudinal.BOSCH_A_BRAKE_FORCE_ON) the car brakes; a gentler force glides at zero torque rather than going
 # through the gas lookup (force -0.1 is gas ~70, a push). Hysteresis while braking: zero-torque glide again only above
 # OVERSPEED_GLIDE_RESUME (without it a 3 % descent at 60 mph switched glide/brake 749 times in a minute).
 OVERSPEED_GLIDE_FORCE = -0.20
-OVERSPEED_GLIDE_RESUME = -0.05
+OVERSPEED_GLIDE_RESUME = GLIDE_EXIT_FORCE
 # Below this speed the normal gas/brake path runs (stop-and-go)
 MIN_SPEED = 8.0  # m/s, ~18 mph
 
@@ -133,23 +139,39 @@ GLIDE_GAS_RAMP = 250.0
 
 # City load cap, net force m/s^2
 CITY_LOAD_CAP = 0.30
-# Highway cap: flat road load + headroom, a 1.5 % grade of margin before the speed starts to bleed. At 60 mph that is
-# 0.20 + 0.15 = 0.35, about gas 400 through the lookup: route 00000005--252bea28c6 held lockup up to about gas 414 and
-# 400 Nm (p99, 35-46 mph) with no kickdown, and nothing is measured at highway speed yet, so LockupTrim backs it off.
-HIGHWAY_CAP_HEADROOM = 0.15
-HIGHWAY_CAP_MAX = 0.45
-# The cap never trims under the flat road load plus this (else the car could not hold speed on a flat road)
+# Highway cap: DWL_FRACTION of the learned declutch force at this speed (owner 2026-12-12: "declutch point minus 15 %"),
+# never under the flat road load plus HIGHWAY_CAP_MIN_HEADROOM (else the car could not hold speed on a flat road).
+# The declutch force is the net powertrain force (m/s^2) at which the hybrid leaves lockup (direct drive) for serial
+# mode; DeclutchLearner learns it per speed from the car's own kickdowns and from lockup holding under load.
+DWL_FRACTION = 0.85
 HIGHWAY_CAP_MIN_HEADROOM = 0.03
-
+# Prior for an unlearned speed: route 00000005--252bea28c6 held lockup to about force 0.37 (gas 414, p99, 35-46 mph)
+# with no kickdown, so the declutch force is above that; 0.45 gives a first cap of 0.38.
+DECLUTCH_PRIOR = 0.45
+DECLUTCH_MIN = 0.25
+DECLUTCH_MAX = 0.90
+DECLUTCH_BP = [22.0, 26.0, 30.0, 34.0]  # m/s (49, 58, 67, 76 mph); learned values interpolate between them
 # Lockup (direct drive) on the Accord hybrid: engine rpm locked to road speed. Route 00000005--252bea28c6: a single
 # narrow peak at 75-80 rpm per m/s (1164 samples at 35-46 mph); 60 mph locked is about 2080 rpm.
 LOCKUP_RPM_PER_MPS = 77.5
 LOCKUP_RATIO_TOL = 4.0         # rpm per m/s
 ENGINE_ON_RPM = 300.0
 KICKDOWN_RPM_MARGIN = 150.0    # rpm over the locked rpm: the engine revving free of the wheels (serial mode)
-TRIM_RATE = 0.04               # m/s^2 per s the cap comes down while kicked down at the cap
-TRIM_RELAX_RATE = 0.005        # m/s^2 per s it comes back while locked
-TRIM_MAX = 0.15
+# Learning. A kickdown counts after KICK_CONFIRM_S of engine rpm over the locked rpm, following LOCK_MIN_S locked,
+# with the commanded force at least KICK_MIN_FRACTION of the estimate (a low-load unlock is the hybrid's own choice,
+# e.g. battery charging, not a declutch). The force taken is the highest commanded over the last KICK_LOOKBACK_S (the
+# powertrain reacts late). Lockup holding at KICK_MIN_FRACTION.. above the estimate for HOLD_MIN_S raises it.
+LOCK_MIN_S = 1.0
+KICK_CONFIRM_S = 0.3
+KICK_LOOKBACK_S = 0.6
+KICK_MIN_FRACTION = 0.6
+KICK_LEARN = 0.5           # fraction of the way to a measured kickdown force (down only)
+# A kickdown that lasts under load is a declutch the cap still causes: it counts again every KICK_REPEAT_S (each one
+# ~7.5 % lower at the cap), or a cap above the real declutch point would hold the car out of lockup for a whole climb
+KICK_REPEAT_S = 2.0
+HOLD_MIN_S = 2.0
+HOLD_LEARN_RATE = 0.05     # per s of the way toward 1.02 x a force lockup held (up only)
+DECLUTCH_VERSION = 1
 
 MODE_PASS, MODE_LOAD, MODE_GLIDE, MODE_RECOVER = "pass", "load", "glide", "recover"
 
@@ -168,35 +190,96 @@ def lockup_state(engine_rpm: float | None, v_ego: float) -> str:
   return "unknown"
 
 
-class LockupTrim:
-  """Lowers the highway cap while the engine kicks down out of lockup with LOAD at the cap; relaxes it while locked."""
+class DeclutchLearner:
+  """The declutch force (net force, m/s^2) per speed, learned from kickdowns out of lockup and from lockup holding."""
   def __init__(self, dt: float):
     self.dt = dt
-    self.trim = 0.0
+    self.est = [DECLUTCH_PRIOR] * len(DECLUTCH_BP)
     self.state = "unknown"
+    self.locked_s = 0.0
+    self.kick_s = 0.0
+    self.hold_s = 0.0
+    self.recent: list[float] = []
+    self.events = 0          # kickdowns learned this drive
+    self.changed = False
 
-  def update(self, engine_rpm: float | None, v_ego: float, at_cap: bool) -> float:
+  def estimate(self, v_ego: float) -> float:
+    return float(np.interp(v_ego, DECLUTCH_BP, self.est))
+
+  def _learn(self, v_ego: float, target: float, gain: float):
+    # spread over the two neighbouring speed bins by their interpolation weights
+    idx = int(np.clip(np.searchsorted(DECLUTCH_BP, v_ego) - 1, 0, len(DECLUTCH_BP) - 2))
+    lo, hi = DECLUTCH_BP[idx], DECLUTCH_BP[idx + 1]
+    frac = float(np.clip((v_ego - lo) / (hi - lo), 0.0, 1.0))
+    for k, weight in ((idx, 1.0 - frac), (idx + 1, frac)):
+      self.est[k] = float(np.clip(self.est[k] + gain * weight * (target - self.est[k]), DECLUTCH_MIN, DECLUTCH_MAX))
+    self.changed = True
+
+  def observe(self, force: float, v_ego: float, engine_rpm: float | None, active: bool):
+    """One frame: the net force actually commanded (after the gas ramps), only while the mode drives (no pedals)."""
     self.state = lockup_state(engine_rpm, v_ego)
-    if self.state == "kickdown" and at_cap:
-      self.trim = min(TRIM_MAX, self.trim + TRIM_RATE * self.dt)
-    elif self.state == "locked":
-      self.trim = max(0.0, self.trim - TRIM_RELAX_RATE * self.dt)
-    return self.trim
+    if not active or v_ego < DECLUTCH_BP[0] - 2.0:
+      self.locked_s = self.kick_s = self.hold_s = 0.0
+      self.recent.clear()
+      return
+    self.recent.append(force)
+    del self.recent[:-max(1, int(round(KICK_LOOKBACK_S / self.dt)))]
+    est = self.estimate(v_ego)
+    if self.state == "locked":
+      self.locked_s += self.dt
+      self.kick_s = 0.0
+      if force > est * KICK_MIN_FRACTION and force * 1.02 > est:
+        self.hold_s += self.dt
+        if self.hold_s >= HOLD_MIN_S:
+          self._learn(v_ego, force * 1.02, HOLD_LEARN_RATE * self.dt)
+      else:
+        self.hold_s = 0.0
+    elif self.state == "kickdown":
+      self.hold_s = 0.0
+      was_locked = self.locked_s >= LOCK_MIN_S
+      self.kick_s += self.dt
+      first = was_locked and self.kick_s >= KICK_CONFIRM_S
+      repeat = (not was_locked) and self.kick_s >= KICK_REPEAT_S
+      if first or repeat:
+        f_kick = max(self.recent)
+        if f_kick >= est * KICK_MIN_FRACTION and f_kick < est:
+          self._learn(v_ego, f_kick, KICK_LEARN)
+          self.events += 1
+        self.locked_s = 0.0   # the first event needs lockup before it; repeats follow every KICK_REPEAT_S
+        if repeat:
+          self.kick_s = 0.0
+    else:
+      self.locked_s = self.kick_s = self.hold_s = 0.0
+
+  def to_dict(self) -> dict:
+    return {"version": DECLUTCH_VERSION, "bp": list(DECLUTCH_BP), "est": [round(x, 4) for x in self.est]}
+
+  def load(self, data) -> bool:
+    try:
+      if data.get("version") != DECLUTCH_VERSION or list(data.get("bp", [])) != list(DECLUTCH_BP):
+        return False
+      est = [float(x) for x in data["est"]]
+      if len(est) != len(DECLUTCH_BP) or not all(DECLUTCH_MIN <= x <= DECLUTCH_MAX for x in est):
+        return False
+    except (AttributeError, KeyError, TypeError, ValueError):
+      return False
+    self.est = est
+    return True
 
 
-def load_cap(v_ego: float, band: Band, road_load: float | None = None, trim: float = 0.0) -> float:
-  """Efficient powertrain load ceiling (net force, m/s^2). road_load: the flat-road load (wind) at v_ego."""
+def load_cap(v_ego: float, band: Band, road_load: float | None = None, declutch: float = DECLUTCH_PRIOR) -> float:
+  """Efficient powertrain load ceiling (net force, m/s^2): on the highway DWL_FRACTION of the declutch force, never under
+  the flat road load (wind at v_ego) plus HIGHWAY_CAP_MIN_HEADROOM."""
   if not band.highway or road_load is None:
     return CITY_LOAD_CAP
-  cap = min(HIGHWAY_CAP_MAX, road_load + HIGHWAY_CAP_HEADROOM) - trim
-  return float(max(cap, road_load + HIGHWAY_CAP_MIN_HEADROOM))
+  return float(max(DWL_FRACTION * declutch, road_load + HIGHWAY_CAP_MIN_HEADROOM))
 
 
 class DriveWithLoad:
   def __init__(self, dt: float, profile: str | None = DEFAULT_PROFILE):
     self.dt = dt
     self.profile = profile
-    self.lockup = LockupTrim(dt)
+    self.declutch = DeclutchLearner(dt)
     self.band = CITY_BAND
     self.cap = CITY_LOAD_CAP
     self.reset()
@@ -207,6 +290,7 @@ class DriveWithLoad:
     self.braking = False
     self.hold_braking = False
     self.gliding_down = False
+    self.gliding = False     # LOAD/GLIDE hysteresis state
     self.fast_glide = False  # GLIDE for a real slowdown: the glide gas is applied at once, not ramped
 
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
@@ -215,13 +299,12 @@ class DriveWithLoad:
     """(force target, brakes allowed). active: long control on and no driver pedal. plan_accel: the planner's own
     accel request; without it no decel counts as the cruise trim (brakes on the plan alone, the safe side).
     raw_plan_force: the planner's force before brake-onset shaping; the brake decision uses the deeper of the two, so
-    shaping that softens a lead's brake request can never hold the car in a glide. road_load and engine_rpm feed the
-    highway cap and its lockup trim; without them the city cap applies."""
+    shaping that softens a lead's brake request can never hold the car in a glide. road_load feeds the highway cap
+    (without it the city cap applies); engine_rpm is unused here: the declutch learner observes the commanded force
+    after the gas ramps through observe_commanded()."""
     brake_force = plan_force if raw_plan_force is None else min(plan_force, raw_plan_force)
     self.band = band = band_for(v_set, self.profile)
-    self.cap = load_cap(v_ego, band, road_load, self.lockup.trim)
-    # the trim learns on every frame the engine runs, but only moves while LOAD sits at the cap
-    self.lockup.update(engine_rpm, v_ego, at_cap=self.mode == MODE_LOAD and plan_force >= self.cap)
+    self.cap = load_cap(v_ego, band, road_load, self.declutch.estimate(v_ego))
     if not (active and long_state == LongCtrlState.pid and v_ego >= MIN_SPEED and v_set > 0.0):
       self.reset()
       return plan_force, True
@@ -254,8 +337,14 @@ class DriveWithLoad:
       if not self.hold_braking:
         self.mode, self.fast_glide = MODE_GLIDE, not cruise_only
         return 0.0, False
+      # hand the brake edge the force that decided the brake: the onset-shaped one can sit above its -0.20 on threshold
+      # while the unshaped one is under it, and the edge would then send lookup gas (a push) with no brake request
+      # Within the hold the edge must actually brake: after a glide frame it starts fresh and turns on only under its
+      # -0.20 threshold, so a force between that and the hold's release (-0.05) would send lookup gas (a push) instead.
+      # The ACCEL_COMMAND stays the plan's (BoschLongitudinal does not shift it on brake frames), so on a descent the ACC
+      # holds the plan's ~0 accel at the band top on regen rather than cycling brake/glide.
       self.mode = MODE_PASS
-      return plan_force, True
+      return min(plan_force, brake_force, OVERSPEED_GLIDE_FORCE - 0.01), True
 
     if real_decel:
       # a slowdown gentler than the brake: zero torque at once (no ramp from the cruise gas), never a push
@@ -280,8 +369,13 @@ class DriveWithLoad:
         self.gliding_down = False
     else:
       self.gliding_down = False
-    if plan_force <= 0.0 or self.gliding_down:
+    self.gliding = plan_force <= (GLIDE_EXIT_FORCE if self.gliding else 0.0)
+    if self.gliding or self.gliding_down:
       self.mode = MODE_GLIDE
       return 0.0, False
     self.mode = MODE_LOAD
     return float(np.clip(plan_force, 0.0, self.cap)), False
+
+  def observe_commanded(self, force: float, v_ego: float, engine_rpm: float | None, active: bool):
+    """The net force the car actually commanded this frame (after the gas ramps), for the declutch learner."""
+    self.declutch.observe(force, v_ego, engine_rpm, active)

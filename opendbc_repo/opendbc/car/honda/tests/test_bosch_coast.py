@@ -6,7 +6,7 @@ import numpy as np
 
 import opendbc.car.honda.bosch_coast as bc
 from opendbc.car.honda.bosch_coast import (CITY_BAND, GLIDE_GAS, HIGHWAY_PROFILES, MODE_GLIDE, MODE_LOAD, MODE_PASS,
-                                           MODE_RECOVER, MPH, DriveWithLoad, LockupTrim, band_for, load_cap, lockup_state)
+                                           MODE_RECOVER, MPH, DriveWithLoad, band_for, load_cap, lockup_state)
 
 PID = bc.LongCtrlState.pid
 DT = 0.02
@@ -99,14 +99,14 @@ def test_stock_trim_with_dead_zone_off_brakes():
 def test_seek_is_capped_at_the_lockup_load_and_recover_ends_near_set_speed():
   v_set = 70 * MPH
   narrow = band_for(v_set, "narrow")
-  # 2 mph short on a 2 % climb: the seek (0.13) plus the grade and drag is over the cap: LOAD holds the cap
+  # 1 mph short on a 2 % climb: the seek plus the grade and drag is over the cap: LOAD holds the cap (85 % of declutch)
   d = DriveWithLoad(DT)
-  seek = bc.deadband_cruise_request(-2 * MPH, narrow)
-  force, brakes = _run(d, 5, seek, v_set - 2 * MPH, v_set, hill=0.196)
+  seek = bc.deadband_cruise_request(-1 * MPH, narrow)
+  force, brakes = _run(d, 5, seek, v_set - 1 * MPH, v_set, hill=0.196)
   assert d.mode == MODE_LOAD and not brakes and abs(force - d.cap) < 1e-9
   # on a flat road the same seek fits under the cap: it is passed whole
   d = DriveWithLoad(DT)
-  assert abs(_run(d, 5, seek, v_set - 2 * MPH, v_set)[0] - (seek + wind(v_set - 2 * MPH))) < 1e-9
+  assert abs(_run(d, 5, seek, v_set - 1 * MPH, v_set)[0] - (seek + wind(v_set - 1 * MPH))) < 1e-9
   # RECOVER (uncapped) from below the band runs until 0.5 mph short of the set speed, then LOAD (capped) takes over
   d = DriveWithLoad(DT)
   _run(d, 5, 0.6, v_set - 6 * MPH, v_set)
@@ -115,6 +115,16 @@ def test_seek_is_capped_at_the_lockup_load_and_recover_ends_near_set_speed():
   assert d.mode == MODE_RECOVER
   _run(d, 5, 0.05, v_set - 0.4 * MPH, v_set)
   assert d.mode == MODE_LOAD
+
+
+def test_load_glide_hysteresis():
+  # a grade where the downhill and road load nearly cancel: GLIDE starts at force 0, gives way only above +0.03
+  v_set = 70 * MPH
+  d = DriveWithLoad(DT)
+  road = wind(v_set)
+  assert _run(d, 1, 0.0, v_set, v_set, hill=-road - 0.01) == (0.0, False) and d.mode == MODE_GLIDE
+  assert _run(d, 1, 0.0, v_set, v_set, hill=-road + 0.02) == (0.0, False)         # +0.02: still gliding
+  assert _run(d, 1, 0.0, v_set, v_set, hill=-road + 0.04)[0] > 0.0 and d.mode == MODE_LOAD
 
 
 def test_highway_glide_back_down():
@@ -137,11 +147,12 @@ def test_overspeed_hold_never_pushes():
   # a gentle real slowdown in the hold (deeper than the trim, force still above -0.20) also glides, at once
   d = DriveWithLoad(DT)
   assert _run(d, 5, -0.45, over, v_set) == (0.0, False) and d.fast_glide
-  # on a descent the hold brakes (regen) and stays braking through gentle forces, gliding again only above -0.05
+  # on a descent the hold brakes (regen) and stays braking until the car would slow by itself (force over +0.03)
   d = DriveWithLoad(DT)
   assert _run(d, 5, -0.22, over, v_set, hill=-0.29)[1] and d.mode == MODE_PASS     # force -0.21: brakes
   assert _run(d, 5, -0.12, over, v_set, hill=-0.29)[1]                              # force -0.11: still braking
-  assert _run(d, 5, 0.0, over, v_set, hill=-0.29) == (0.0, False)                   # force +0.01: zero-torque glide
+  assert _run(d, 5, 0.0, over, v_set, hill=-0.29)[1]                                # force +0.01: still braking
+  assert _run(d, 5, 0.0, over, v_set, hill=-0.25) == (0.0, False)                   # force +0.05: zero-torque glide
   # a lead's ask passes untouched
   d = DriveWithLoad(DT)
   assert _run(d, 5, -1.5, over, v_set) == (-1.5 + wind(over), True) and d.mode == MODE_PASS
@@ -159,33 +170,82 @@ def test_steep_descent_holds_at_band_top():
   assert not d.braking
 
 
-def test_highway_cap_and_lockup_trim():
+def test_highway_cap_is_85_percent_of_declutch():
   narrow = HIGHWAY_PROFILES["narrow"]
-  assert abs(load_cap(26.8, narrow, road_load=0.20) - 0.35) < 1e-6
-  assert load_cap(35.0, narrow, road_load=0.40) == bc.HIGHWAY_CAP_MAX
+  assert abs(load_cap(26.8, narrow, road_load=0.20) - bc.DWL_FRACTION * bc.DECLUTCH_PRIOR) < 1e-9
+  assert abs(load_cap(26.8, narrow, road_load=0.20, declutch=0.6) - 0.51) < 1e-9
   assert load_cap(26.8, CITY_BAND, road_load=0.20) == bc.CITY_LOAD_CAP
-  # the trim never takes the cap under the flat road load + minimum headroom
-  assert abs(load_cap(26.8, narrow, road_load=0.20, trim=1.0) - (0.20 + bc.HIGHWAY_CAP_MIN_HEADROOM)) < 1e-6
+  # a low learned declutch never takes the cap under the flat road load + minimum headroom
+  assert abs(load_cap(31.0, narrow, road_load=0.26, declutch=0.25) - (0.26 + bc.HIGHWAY_CAP_MIN_HEADROOM)) < 1e-9
+  d = DriveWithLoad(DT)
+  _run(d, 1, 0.0, 70 * MPH, 70 * MPH)
+  assert abs(d.cap - bc.DWL_FRACTION * d.declutch.estimate(70 * MPH)) < 1e-9
 
-  v = 26.8
+
+def _drive(learner, seconds, force, v, rpm):
+  for _ in range(int(round(seconds / DT))):
+    learner.observe(force, v, rpm, True)
+
+
+def test_declutch_learner():
+  v = 26.0  # a breakpoint: all of the learning lands on one bin
   locked = bc.LOCKUP_RPM_PER_MPS * v
-  assert lockup_state(locked, v) == "locked"
-  assert lockup_state(locked + 600, v) == "kickdown"
-  assert lockup_state(0.0, v) == "off"
-  assert lockup_state(None, v) == "unknown"
-  t = LockupTrim(DT)
-  for _ in range(150):  # 3 s kicked down at the cap
-    t.update(locked + 600, v, at_cap=True)
-  assert abs(t.trim - 3 * bc.TRIM_RATE) < 1e-6
-  for _ in range(250):  # kicked down but not at the cap (RECOVER, a hard climb): no trim change
-    t.update(locked + 600, v, at_cap=False)
-  assert abs(t.trim - 3 * bc.TRIM_RATE) < 1e-6
-  for _ in range(250):  # 5 s locked: relaxes
-    t.update(locked, v, at_cap=True)
-  assert abs(t.trim - (3 * bc.TRIM_RATE - 5 * bc.TRIM_RELAX_RATE)) < 1e-6
-  for _ in range(1000):  # 20 s kicked down at the cap: never past TRIM_MAX
-    t.update(locked + 600, v, at_cap=True)
-  assert t.trim == bc.TRIM_MAX
+  kick = locked + 600
+  dl = bc.DeclutchLearner(DT)
+  assert lockup_state(locked, v) == "locked" and lockup_state(kick, v) == "kickdown"
+  assert lockup_state(0.0, v) == "off" and lockup_state(None, v) == "unknown"
+  # a kickdown at force 0.38 after 2 s locked: the estimate moves halfway from the prior (0.45) toward 0.38
+  _drive(dl, 2.0, 0.38, v, locked)
+  _drive(dl, 0.4, 0.38, v, kick)
+  assert dl.events == 1 and abs(dl.estimate(v) - (0.45 + bc.KICK_LEARN * (0.38 - 0.45))) < 1e-6
+  # staying kicked down under load counts again every KICK_REPEAT_S (the cap is still above the declutch point)
+  e1 = dl.estimate(v)
+  _drive(dl, bc.KICK_REPEAT_S + 0.05, 0.85 * e1, v, kick)
+  assert dl.events == 2 and dl.estimate(v) < e1
+  # converges under a real declutch of 0.30 within a climb's worth of time when the car holds 85 % of the estimate
+  dl3 = bc.DeclutchLearner(DT)
+  t = 0.0
+  while dl3.estimate(v) * bc.DWL_FRACTION >= 0.30 and t < 60.0:
+    force = bc.DWL_FRACTION * dl3.estimate(v)
+    dl3.observe(force, v, kick if force > 0.30 else locked, True)
+    t += DT
+  assert t < 15.0, t
+  # a low-load unlock (the hybrid's own choice, e.g. charging) teaches nothing
+  e = dl.estimate(v)
+  _drive(dl, 2.0, 0.10, v, locked)
+  _drive(dl, 0.4, 0.10, v, kick)
+  assert dl.estimate(v) == e
+  # a short rpm blip (under KICK_CONFIRM_S) is not a kickdown (force under the estimate, so no hold learning either)
+  _drive(dl, 2.0, 0.30, v, locked)
+  _drive(dl, 0.1, 0.30, v, kick)
+  _drive(dl, 0.1, 0.30, v, locked)
+  assert dl.estimate(v) == e
+  # lockup holding at a force over the estimate for longer than HOLD_MIN_S raises it, toward 1.02 x that force
+  _drive(dl, 10.0, 0.50, v, locked)
+  assert e < dl.estimate(v) < 0.51
+  # never outside the bounds
+  _drive(dl, 600.0, 2.0, v, locked)
+  assert dl.estimate(v) <= bc.DECLUTCH_MAX
+  # pedals or long control off: nothing is learned
+  dl2 = bc.DeclutchLearner(DT)
+  for _ in range(100):
+    dl2.observe(0.40, v, locked, False)
+  for _ in range(20):
+    dl2.observe(0.40, v, kick, False)
+  assert dl2.events == 0 and not dl2.changed
+
+
+def test_declutch_map_round_trip():
+  dl = bc.DeclutchLearner(DT)
+  dl.est = [0.40, 0.42, 0.44, 0.46]
+  data = dl.to_dict()
+  fresh = bc.DeclutchLearner(DT)
+  assert fresh.load(data) and fresh.est == [0.40, 0.42, 0.44, 0.46]
+  # a map from different breakpoints, another version, or out of bounds is refused and the prior kept
+  for bad in ({**data, "version": 0}, {**data, "bp": [1, 2, 3, 4]}, {**data, "est": [0.4, 0.4, 0.4]}, {**data, "est": [0.0] * 4},
+              None, "x"):
+    other = bc.DeclutchLearner(DT)
+    assert not other.load(bad) and other.est == [bc.DECLUTCH_PRIOR] * len(bc.DECLUTCH_BP)
 
 
 def test_shared_deadband_request():

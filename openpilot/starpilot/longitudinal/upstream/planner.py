@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -39,7 +40,8 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle,
-                     *, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+                     *, jerk_limit=True, speed_error=None):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+  # speed_error: the cruise speed error with the Drive with Load dead zone (cruise_deadband.py); None is v_cruise - v_ego
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
 
   if not e2e:
@@ -52,7 +54,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - v_ego, A_CRUISE_MIN, max_accel)
+  target_accel = np.clip(v_cruise - v_ego if speed_error is None else speed_error, A_CRUISE_MIN, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
@@ -86,6 +88,7 @@ class LongitudinalPlanner:
     # Bosch-A brake release smoothing + short plan read-ahead (always on for Bosch-A Hondas; bosch_a_release.py).
     from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
     self.bosch_a_release = BoschARelease(CP, dt)
+    self.cruise_deadband = CruiseDeadband(cruise_deadband_enabled(CP))  # Drive with Load speed band; inert on other cars
     # Bosch-A stop hold + no gas inside the stop gap (always on for Bosch-A Hondas with the radar; bosch_a_stop_gap.py).
     from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)
@@ -192,9 +195,11 @@ class LongitudinalPlanner:
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
+    cruise_speed_error = self.cruise_deadband.error(v_cruise, v_ego, active=not reset_state, dt=self.dt,
+                                                    v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS)
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
-                                     accel_coast, self.allow_throttle)
+                                     accel_coast, self.allow_throttle, speed_error=cruise_speed_error)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
@@ -236,7 +241,8 @@ class LongitudinalPlanner:
       # after engage get_cruise_accel jerk-limits from here and step() still limits brake onset.
       self.a_cruise = min(self.a_cruise, get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                                           self.a_cruise, steer_angle_without_offset, self.CP,
-                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False))
+                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False,
+                                                          speed_error=cruise_speed_error))
     if self.bosch_a_long is not None:
       output_a_target = self.bosch_a_long.step(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, prev=float(a_prev),

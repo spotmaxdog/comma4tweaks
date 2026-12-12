@@ -13,6 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
+from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -78,7 +79,8 @@ def get_coast_accel(pitch):
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle,
                      profile: AppliedProfile | None = None,
                      base_brake_floor: float = A_CRUISE_MIN, selected_acceleration_max: float | None = None, faster_takeoffs: bool = False,
-                     *, a_target_prev: float | None = None, jerk_limit: bool = True):
+                     *, a_target_prev: float | None = None, jerk_limit: bool = True, speed_error: float | None = None):
+  # speed_error: the cruise speed error with the Drive with Load dead zone (cruise_deadband.py); None is v_cruise - v_ego
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego, faster_takeoffs)
   if selected_acceleration_max is not None and not e2e:
     max_accel = selected_acceleration_max
@@ -99,7 +101,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       max_accel = min(max_accel, coast_limit)
 
   cruise_min = max(ACCEL_MIN, -profile.cruise_brake_magnitude) if profile is not None else max(ACCEL_MIN, base_brake_floor)
-  target_accel = np.clip(v_cruise - v_ego, cruise_min, max_accel)
+  target_accel = np.clip(v_cruise - v_ego if speed_error is None else speed_error, cruise_min, max_accel)
   if not jerk_limit:  # Bosch-A Stock Brake Feel engage init only
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
@@ -122,6 +124,7 @@ class LongitudinalPlanner:
       human_following.install(self.mpc)
     # lead(): law/coast/need floor on the lead candidate; step(): brake onset ramp; always on for Bosch-A Hondas
     self.bosch_a_long = HondaBoschALongEnhancement(CP, dt)
+    self.cruise_deadband = CruiseDeadband(cruise_deadband_enabled(CP))  # Drive with Load speed band; inert on other cars
     self.bosch_a_release = BoschARelease(CP, dt)  # release coast (no gas off a departing radar lead) + brake release smoothing; bosch_a_release.py
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)  # stop hold + no gas inside the stop gap; bosch_a_stop_gap.py
     self.model_lead_history = ModelLeadHistory()
@@ -436,7 +439,10 @@ class LongitudinalPlanner:
                    self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                    accel_coast, self.allow_throttle, cruise_profile)
     cruise_kwargs = {'base_brake_floor': global_floor, 'selected_acceleration_max': selected_acceleration,
-                     'faster_takeoffs': faster_takeoffs, 'a_target_prev': self.output_a_target}
+                     'faster_takeoffs': faster_takeoffs, 'a_target_prev': self.output_a_target,
+                     'speed_error': self.cruise_deadband.error(
+                       v_cruise, v_ego, active=not reset_state, dt=self.dt,
+                       v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS)}
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(*cruise_args, **cruise_kwargs)  # ty: ignore[invalid-argument-type]
     cruise_should_stop = should_stop(v_ego, self.a_cruise)

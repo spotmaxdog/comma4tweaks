@@ -5,6 +5,8 @@ import numpy as np
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
+from opendbc.car.honda.bosch_coast import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
+                                           DriveWithLoad)
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
@@ -172,6 +174,11 @@ class BoschLongitudinal:
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    # Drive with load (bosch_coast.py): capped load in a speed band, zero load without regen. Bosch-A Accord only,
+    # off until set_coast
+    self.coast = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
+    self.coast_enabled = False
+    self.coast_mode = MODE_PASS
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -187,6 +194,16 @@ class BoschLongitudinal:
       self.launch_window_open = False
       self.launch_window_s = 0.0
       self.launch_move_s = None
+
+  def set_coast(self, enabled: bool, profile: str | None = DEFAULT_PROFILE):
+    """Apply the saved Drive with Load preference; only cars built with a DriveWithLoad can use it.
+    profile: the highway band (bosch_coast.HIGHWAY_PROFILES), or "city" for the city band at every speed."""
+    self.coast_enabled = bool(enabled and self.coast is not None)
+    if self.coast is not None:
+      self.coast.profile = profile
+      if not self.coast_enabled:
+        self.coast.reset()
+        self.coast_mode = MODE_PASS
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -256,7 +273,23 @@ class BoschLongitudinal:
     gas_pedal_force = self.accel + hill_brake
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
-      if actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open:
+    brakes_allowed = True
+    if self.coast_enabled:
+      # a driver press counts as inactive, so the mode resets instead of resuming where it left off
+      coast_target, brakes_allowed = self.coast.update(
+        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed,
+        CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed, actuators.longControlState,
+        raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
+        road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))
+      self.coast_mode = self.coast.mode
+      if coast_target != gas_pedal_force:
+        # ACCEL_COMMAND (and the learner's plan) becomes the accel the force target implies: plan - aEgo stays a fair gas error
+        self.accel += coast_target - gas_pedal_force
+        gas_pedal_force = coast_target
+    if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
+      # GLIDE sends a fixed gas, not the lookup's: plan - aEgo there says nothing about the gas factor
+      if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open and
+          self.coast_mode != MODE_GLIDE):
         gas_error = self.accel - CS.out.aEgo
         if gas_error != 0.0 and gas_pedal_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
@@ -290,8 +323,14 @@ class BoschLongitudinal:
     gas_lookup_input = gas_pedal_force * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    if self.coast_mode == MODE_GLIDE:
+      # zero motor torque: the fixed glide gas, reached at GLIDE_GAS_RAMP from wherever the gas was
+      self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
+    elif self.coast_mode == MODE_LOAD:
+      # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
+      self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)
     stopping = actuators.longControlState == LongCtrlState.stopping
-    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive) and brakes_allowed
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

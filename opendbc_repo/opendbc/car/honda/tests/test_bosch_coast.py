@@ -170,6 +170,14 @@ def test_steep_descent_holds_at_band_top():
   assert not d.braking
 
 
+def test_dwl_fraction_by_speed():
+  assert bc.dwl_fraction(60 * MPH) == 0.85 and bc.dwl_fraction(70 * MPH) == 0.85
+  assert bc.dwl_fraction(75 * MPH) == 0.95 and bc.dwl_fraction(85 * MPH) == 0.95
+  assert 0.85 < bc.dwl_fraction(72.5 * MPH) < 0.95
+  # 80 mph, declutch 0.55: the cap is 0.5225, 5 % under it
+  assert abs(load_cap(80 * MPH, HIGHWAY_PROFILES["narrow"], wind(80 * MPH), declutch=0.55) - 0.5225) < 1e-9
+
+
 def test_highway_cap_is_85_percent_of_declutch():
   narrow = HIGHWAY_PROFILES["narrow"]
   assert abs(load_cap(26.8, narrow, road_load=0.20) - bc.DWL_FRACTION * bc.DECLUTCH_PRIOR) < 1e-9
@@ -179,7 +187,7 @@ def test_highway_cap_is_85_percent_of_declutch():
   assert abs(load_cap(31.0, narrow, road_load=0.26, declutch=0.25) - (0.26 + bc.HIGHWAY_CAP_MIN_HEADROOM)) < 1e-9
   d = DriveWithLoad(DT)
   _run(d, 1, 0.0, 70 * MPH, 70 * MPH)
-  assert abs(d.cap - bc.DWL_FRACTION * d.declutch.estimate(70 * MPH)) < 1e-9
+  assert abs(d.cap - bc.dwl_fraction(70 * MPH) * d.declutch.estimate(70 * MPH)) < 1e-9
 
 
 def _drive(learner, seconds, force, v, rpm, road=None, at_cap=False):

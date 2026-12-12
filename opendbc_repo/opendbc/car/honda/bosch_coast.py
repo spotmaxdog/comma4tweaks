@@ -20,7 +20,8 @@ Two speed bands, chosen by the set speed (band_for): the city band below HIGHWAY
 where the goal is the Honda two-motor hybrid's direct drive: the lockup clutch engaged and the engine near its efficient
 load. On the highway:
   - the band is wider (two profiles, HIGHWAY_PROFILES: -5/+3 mph default, -7/+4 wide) and its floor never goes under HIGHWAY_FLOOR (55 mph)
-  - the cap is DWL_FRACTION (85 %) of the declutch force at this speed, which DeclutchLearner learns from the car's own
+  - the cap is dwl_fraction(v) of the declutch force at this speed (85 % to 70 mph, 95 % from 75 mph, where drag leaves
+    little headroom), which DeclutchLearner learns from the car's own
     kickdowns out of lockup (engine rpm leaving the locked ratio upward under load) and from lockup holding under load
   - over the set speed by HIGHWAY_GLIDE_ABOVE the car glides back down instead of holding the extra speed with load
   - the over-speed hold starts just past the band top (HIGHWAY_OVERSPEED_MARGIN) and the planner's ask there is small, so
@@ -143,7 +144,17 @@ CITY_LOAD_CAP = 0.30
 # never under the flat road load plus HIGHWAY_CAP_MIN_HEADROOM (else the car could not hold speed on a flat road).
 # The declutch force is the net powertrain force (m/s^2) at which the hybrid leaves lockup (direct drive) for serial
 # mode; DeclutchLearner learns it per speed from the car's own kickdowns and from lockup holding under load.
-DWL_FRACTION = 0.85
+DWL_FRACTION = 0.85        # up to DWL_FRACTION_BP[0]
+# Above about 75 mph drag alone is most of a 0.85 x declutch cap (80 mph: drag 0.354 against a prior cap of 0.383), so
+# the margin narrows to 5 % there (owner 2026-12-12: "hold throttle 5 % below it vs 15 %"). The learner ends a little
+# under the true point (bracketed by the last force lockup held), and a kickdown at the cap lowers it again.
+DWL_FRACTION_BP = [31.3, 33.5]   # m/s (70, 75 mph)
+DWL_FRACTION_V = [DWL_FRACTION, 0.95]
+
+
+def dwl_fraction(v_ego: float) -> float:
+  return float(np.interp(v_ego, DWL_FRACTION_BP, DWL_FRACTION_V))
+
 HIGHWAY_CAP_MIN_HEADROOM = 0.03
 # Prior for an unlearned speed: route 00000005--252bea28c6 held lockup to about force 0.37 (gas 414, p99, 35-46 mph)
 # with no kickdown, so the declutch force is above that; 0.45 gives a first cap of 0.38.
@@ -307,11 +318,11 @@ class DeclutchLearner:
 
 
 def load_cap(v_ego: float, band: Band, road_load: float | None = None, declutch: float = DECLUTCH_PRIOR) -> float:
-  """Efficient powertrain load ceiling (net force, m/s^2): on the highway DWL_FRACTION of the declutch force, never under
+  """Efficient powertrain load ceiling (net force, m/s^2): on the highway dwl_fraction(v) of the declutch force, never under
   the flat road load (wind at v_ego) plus HIGHWAY_CAP_MIN_HEADROOM."""
   if not band.highway or road_load is None:
     return CITY_LOAD_CAP
-  return float(max(DWL_FRACTION * declutch, road_load + HIGHWAY_CAP_MIN_HEADROOM))
+  return float(max(dwl_fraction(v_ego) * declutch, road_load + HIGHWAY_CAP_MIN_HEADROOM))
 
 
 class DriveWithLoad:

@@ -1,5 +1,5 @@
 """Planner cruise dead zone (cruise_deadband.py): band parity with the car side, ramps, ceilings."""
-from opendbc.car.honda.bosch_coast import MPH, band_for, deadband_cruise_request
+from opendbc.car.honda.bosch_coast import MPH, RECOVER_END_TOL, SEEK_GAIN, SEEK_MAX, band_for, deadband_cruise_request
 from openpilot.starpilot.longitudinal.cruise_deadband import RAMP_RATE, RECOVER_GAIN, CruiseDeadband
 
 DT = 0.05
@@ -12,12 +12,17 @@ def _settle(db, v_set, v_ego, n=200, v_cruise=None):
   return out
 
 
-def test_zero_inside_band():
+def test_seek_under_set_and_zero_above_it_inside_band():
   for v_set_mph in (45, 70):
     v_set = v_set_mph * MPH
     band = band_for(v_set, "narrow")
-    for err in (-band.below + 0.05, 0.0, band.above - 0.05):
-      assert _settle(CruiseDeadband(True, "narrow"), v_set, v_set + err) == 0.0
+    # from the set speed to the band top: nothing
+    for over in (0.0, band.above / 2, band.above - 0.05):
+      assert _settle(CruiseDeadband(True, "narrow"), v_set, v_set + over) == 0.0
+    # under it: the seek, SEEK_GAIN per m/s, at most SEEK_MAX
+    short = band.below - 0.05
+    assert abs(_settle(CruiseDeadband(True, "narrow"), v_set, v_set - short) - min(SEEK_MAX, SEEK_GAIN * short)) < 1e-9
+    assert abs(_settle(CruiseDeadband(True, "narrow"), v_set, v_set - 0.2) - SEEK_GAIN * 0.2) < 1e-9
 
 
 def test_over_band_matches_car_side_request():
@@ -31,17 +36,19 @@ def test_over_band_matches_car_side_request():
                  deadband_cruise_request(speed_error, band)) < 1e-9
 
 
-def test_recover_and_ramp():
+def test_recover_to_set_speed_and_ramp():
   v_set = 70 * MPH
   db = CruiseDeadband(True, "narrow")
   v = v_set - 6 * MPH
   first = db.error(v_set, v, True, DT, v_set=v_set)
   assert abs(first - RAMP_RATE * DT) < 1e-9  # builds at RAMP_RATE, no step
   assert abs(_settle(db, v_set, v) - RECOVER_GAIN * 6 * MPH) < 1e-9
-  # still recovering inside the band until the band middle (-1 mph)...
-  assert _settle(db, v_set, v_set - 2 * MPH) > 0.0
-  # ...then nothing, and the release is immediate (no ramp toward 0)
-  assert db.error(v_set, v_set - 0.9 * MPH, True, DT, v_set=v_set) == 0.0
+  # recovering continues inside the band, all the way to RECOVER_END_TOL (0.5 mph) short of the set speed...
+  assert abs(_settle(db, v_set, v_set - 1 * MPH) - RECOVER_GAIN * 1 * MPH) < 1e-9
+  # ...then the seek finishes, and the change down to it is immediate (no ramp toward 0)
+  short = RECOVER_END_TOL - 0.01
+  assert abs(db.error(v_set, v_set - short, True, DT, v_set=v_set) - SEEK_GAIN * short) < 1e-9
+  assert db.error(v_set, v_set + 0.1, True, DT, v_set=v_set) == 0.0
 
 
 def test_ceiling_turns_it_off_and_band_follows_driver_set_speed():

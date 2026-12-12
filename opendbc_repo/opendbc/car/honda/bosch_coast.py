@@ -6,10 +6,11 @@ load (grade + wind). At 0 the powertrain neither drives nor brakes. The mode ret
 through the normal gas lookup, except GLIDE, which sends the fixed GLIDE_GAS (about zero motor torque: the lookup's own
 force 0 still pushes on the Accord hybrid).
 
-  LOAD     clip(plan, 0, cap): the engine stays at or under its efficient load; the speed drifts in the band
+  LOAD     clip(plan, 0, cap): the engine stays at or under its efficient load (the seek included)
   GLIDE    0 when the plan wants less than zero load (downhill, easing behind a lead): no engine load, no regen
-  RECOVER  the plan uncapped, from below the band until the speed is back to the band middle (a plan that slows
-           the car there passes through instead, brakes allowed)
+  RECOVER  the plan uncapped, from below the band until the speed is within RECOVER_END_TOL of the set speed
+Under the set speed the planner also asks a small seek back toward it (SEEK_GAIN, SEEK_MAX); LOAD clips it at the cap,
+so the car seeks the set speed up to the lockup (declutch) load and holds that load from there.
   PASS     the plan unchanged, brakes allowed: a real slowdown past the brake threshold (lead, curve, speed limit),
            over-speed past the band, or outside the mode
 A real slowdown (the plan deeper than the dead zone's own cruise ask) brakes from OVERSPEED_GLIDE_FORCE, the brake's own
@@ -46,11 +47,6 @@ class Band:
   overspeed_margin: float   # m/s past `above` where brakes may hold the speed
   glide_above: float | None = None  # m/s over the set speed where the car glides back down (None: never)
   highway: bool = False
-
-  @property
-  def mid(self) -> float:
-    """Band middle as a speed error (v_ego - v_set): RECOVER ends here."""
-    return (self.above - self.below) / 2.0
 
 
 # City band (set speed under HIGHWAY_SET_MIN): 1.0 m/s ~ 2.2 mph under, 0.6 m/s ~ 1.3 mph over
@@ -94,8 +90,23 @@ DEADBAND_OVERSPEED_MAX_DECEL = 0.45
 CRUISE_TRIM_TOL = 0.10
 
 
+# Seek: under the set speed (inside the band or below it) the planner asks a small accel back toward it, SEEK_GAIN per
+# m/s of shortfall up to SEEK_MAX. LOAD clips the force at the load cap (the lockup / declutch ceiling on the highway),
+# so the seek closes the gap only while it fits under the cap; at the cap it is Drive with Load: hold the cap and let
+# the speed bleed (owner 2026-12-12). It only ever asks accel, never decel, so it cannot bring back a gas/brake cycle.
+SEEK_GAIN = 0.15   # m/s^2 per m/s: 1 mph short asks 0.07, the 5 mph band bottom 0.20
+SEEK_MAX = 0.20
+# RECOVER (below the band, uncapped) runs until this close to the set speed, then the seek (capped) finishes: a pure
+# proportional push aimed exactly at the set speed only approaches it, so it would never end and never cap
+RECOVER_END_TOL = 0.5 * MPH
+
+
 def deadband_cruise_request(speed_error: float, band: Band) -> float:
-  """The dead zone's cruise accel ask for this speed error (v_ego - v_set), before its build-up ramp."""
+  """The dead zone's cruise accel ask for this speed error (v_ego - v_set), before its build-up ramp and without the
+  planner's RECOVER push (which is never smaller than this): the seek under the set speed, 0 from the set speed to the
+  band top, the gentle over-band trim above it."""
+  if speed_error < 0.0:
+    return min(SEEK_MAX, -SEEK_GAIN * speed_error)
   if speed_error <= band.above:
     return 0.0
   return max(-DEADBAND_OVERSPEED_MAX_DECEL, -DEADBAND_OVERSPEED_GAIN * (speed_error - band.above))
@@ -254,7 +265,7 @@ class DriveWithLoad:
 
     if speed_error < -band.below:
       self.recovering = True
-    elif speed_error >= band.mid:
+    elif speed_error >= -RECOVER_END_TOL:
       self.recovering = False
     if self.recovering:
       self.gliding_down = False

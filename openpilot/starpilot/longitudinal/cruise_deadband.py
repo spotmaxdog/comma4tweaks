@@ -6,8 +6,9 @@ dead zone the cruise candidate asks nothing inside the car controller's own spee
 band, or above 55 mph set the highway band of the chosen profile), so the car holds its load and the speed drifts.
 Outside it the request is graduated, never a step:
 
-  inside the band (v_set - band.below .. v_set + band.above)  0: no cruise accel either way
-  below the band          RECOVER_GAIN * the error to the set speed, until the speed is back to the band middle
+  under the set speed     the seek: SEEK_GAIN per m/s short, up to SEEK_MAX (the car caps the load at the lockup point)
+  set speed .. band top   0: the car holds its load and the speed drifts
+  below the band          RECOVER_GAIN * the error to the set speed, until RECOVER_END_TOL short of it
   above the band          OVERSPEED_GAIN * the overspeed beyond the band, no deeper than OVERSPEED_MAX_DECEL
   both                    the request builds by at most RAMP_RATE per second and falls back toward 0 at once
 
@@ -18,16 +19,15 @@ Only the cruise candidate changes: the lead MPC, curve and speed-limit ceilings 
 and the planner still takes the lowest candidate, so any lead or curve braking passes through untouched and is never
 slowed by the ramp here.
 """
-from opendbc.car.honda.bosch_coast import DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, band_for
+from opendbc.car.honda.bosch_coast import (DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, RECOVER_END_TOL,
+                                           band_for, deadband_cruise_request)
 from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from opendbc.car.honda.values import CAR
 from openpilot.starpilot.car.honda.longitudinal import DRIVE_WITH_LOAD_FLAG, read_drive_with_load
 
-# m/s^2 per m/s. Recover aims at the set speed but ends at the band middle, so it still asks something there and
-# crosses it (aimed at the middle it would only approach it and never end). City band: 0.4 at the band bottom
-# (1.0 m/s under), 0.08 at the middle. Highway narrow band: 0.89 at 5 mph under, 0.18 at the middle; wide: 1.25 at
-# 7 mph under. get_cruise_accel clips at about 0.72-0.75 at 65-70 mph (get_max_accel), and on the Bosch-A Accord the
-# HumanAcceleration cap (relaxed/standard) holds the planner's output to about 0.58 there.
+# m/s^2 per m/s below the band: 0.89 at 5 mph under (highway narrow). get_cruise_accel clips at about 0.72-0.75 at
+# 65-70 mph (get_max_accel), and on the Bosch-A Accord the HumanAcceleration cap (relaxed/standard) holds the planner's
+# output to about 0.58 there. It ends RECOVER_END_TOL (0.5 mph) short of the set speed; the seek finishes from there.
 RECOVER_GAIN = 0.4
 # Above the band: 0.5 per m/s past the edge (0.5 m/s past asks -0.25), never deeper than 0.45 so the over-speed hold
 # stays regen. Shared with the car side (bosch_coast.py), which glides any plan within 0.1 of this ask and brakes
@@ -60,17 +60,18 @@ class CruiseDeadband:
     self.request = 0.0
 
   def target(self, error: float, v_cruise: float) -> float:
-    """The graduated request for this cruise error (v_set - v_ego), before the ramp."""
+    """The graduated request for this cruise error (v_set - v_ego), before the ramp: the shared
+    bosch_coast.deadband_cruise_request (seek under the set speed, 0 up to the band top, trim over it), and below the
+    band the larger RECOVER push until RECOVER_END_TOL short of the set speed."""
     band = band_for(v_cruise, self.profile)
     if error > band.below:
       self.recovering = True
-    elif error <= -band.mid:
+    elif error <= RECOVER_END_TOL:
       self.recovering = False
+    request = deadband_cruise_request(-error, band)
     if self.recovering:
-      return RECOVER_GAIN * error
-    if error < -band.above:
-      return max(-OVERSPEED_MAX_DECEL, OVERSPEED_GAIN * (error + band.above))
-    return 0.0
+      return max(RECOVER_GAIN * error, request)
+    return request
 
   def error(self, v_cruise: float, v_ego: float, active: bool, dt: float, v_set: float | None = None) -> float:
     """Speed error for get_cruise_accel (its accel target): v_cruise - v_ego, or the dead-zone request.

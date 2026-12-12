@@ -96,6 +96,27 @@ def test_stock_trim_with_dead_zone_off_brakes():
   assert _run(d, 5, 0.0, v_set + 0.45, v_set) == (wind(v_set + 0.45), False)
 
 
+def test_seek_is_capped_at_the_lockup_load_and_recover_ends_near_set_speed():
+  v_set = 70 * MPH
+  narrow = band_for(v_set, "narrow")
+  # 2 mph short on a 2 % climb: the seek (0.13) plus the grade and drag is over the cap: LOAD holds the cap
+  d = DriveWithLoad(DT)
+  seek = bc.deadband_cruise_request(-2 * MPH, narrow)
+  force, brakes = _run(d, 5, seek, v_set - 2 * MPH, v_set, hill=0.196)
+  assert d.mode == MODE_LOAD and not brakes and abs(force - d.cap) < 1e-9
+  # on a flat road the same seek fits under the cap: it is passed whole
+  d = DriveWithLoad(DT)
+  assert abs(_run(d, 5, seek, v_set - 2 * MPH, v_set)[0] - (seek + wind(v_set - 2 * MPH))) < 1e-9
+  # RECOVER (uncapped) from below the band runs until 0.5 mph short of the set speed, then LOAD (capped) takes over
+  d = DriveWithLoad(DT)
+  _run(d, 5, 0.6, v_set - 6 * MPH, v_set)
+  assert d.mode == MODE_RECOVER
+  _run(d, 5, 0.3, v_set - 1 * MPH, v_set)
+  assert d.mode == MODE_RECOVER
+  _run(d, 5, 0.05, v_set - 0.4 * MPH, v_set)
+  assert d.mode == MODE_LOAD
+
+
 def test_highway_glide_back_down():
   v_set = 60 * MPH
   d = DriveWithLoad(DT)

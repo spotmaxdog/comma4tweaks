@@ -324,8 +324,13 @@ class BoschLongitudinal:
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     if self.coast_mode == MODE_GLIDE:
-      # zero motor torque: the fixed glide gas, reached at GLIDE_GAS_RAMP from wherever the gas was
-      self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
+      # zero motor torque: the fixed glide gas, reached at GLIDE_GAS_RAMP from wherever the gas was for a cruise glide
+      # (drift, downhill); at once for a real slowdown (a lead or curve gentler than the brake), which a ramp from the
+      # cruise gas would answer with up to 1.8 s of push
+      if self.coast.fast_glide:
+        self.gas = min(GLIDE_GAS, self.gas) if self.gas >= 0.0 else GLIDE_GAS
+      else:
+        self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
     elif self.coast_mode == MODE_LOAD:
       # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
       self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)

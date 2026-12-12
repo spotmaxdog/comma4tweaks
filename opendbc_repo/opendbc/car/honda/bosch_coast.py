@@ -10,19 +10,23 @@ force 0 still pushes on the Accord hybrid).
   GLIDE    0 when the plan wants less than zero load (downhill, easing behind a lead): no engine load, no regen
   RECOVER  the plan uncapped, from below the band until the speed is back to the band middle (a plan that slows
            the car there passes through instead, brakes allowed)
-  PASS     the plan unchanged, brakes allowed: real braking asked (lead), over-speed past the band, or outside the mode
+  PASS     the plan unchanged, brakes allowed: a real slowdown past the brake threshold (lead, curve, speed limit),
+           over-speed past the band, or outside the mode
+A real slowdown (the plan deeper than the dead zone's own cruise ask) brakes from OVERSPEED_GLIDE_FORCE, the brake's own
+threshold, exactly as without Drive with Load; gentler than that it gets zero torque at once, never a push.
 
 Two speed bands, chosen by the set speed (band_for): the city band below HIGHWAY_SET_MIN, and above it the highway band,
 where the goal is the Honda two-motor hybrid's direct drive: the lockup clutch engaged and the engine near its efficient
 load. On the highway:
-  - the band is wider (two profiles, HIGHWAY_PROFILES) and its floor never goes under HIGHWAY_FLOOR (55 mph)
+  - the band is wider (two profiles, HIGHWAY_PROFILES: -5/+3 mph default, -7/+4 wide) and its floor never goes under HIGHWAY_FLOOR (55 mph)
   - the cap is the flat road load plus HIGHWAY_CAP_HEADROOM, under HIGHWAY_CAP_MAX, and LockupTrim lowers it whenever the
     engine leaves the lockup ratio by revving up (a kickdown to serial mode) while LOAD sits at the cap
   - over the set speed by HIGHWAY_GLIDE_ABOVE the car glides back down instead of holding the extra speed with load
   - the over-speed hold starts just past the band top (HIGHWAY_OVERSPEED_MARGIN) and the planner's ask there is small, so
     it is pedal-up regen and light brake requests (regen-only below about -0.5 m/s^2 on route 00000005--252bea28c6)
-Safety stays where it was: a lead or curve the planner brakes for passes through on the same frame, any brake deeper
-than the cruise trim passes, and the driver's pedals end the mode.
+Safety: any slowdown deeper than the cruise ask (a lead, a curve) brakes on the same frame and at the same force threshold
+as without the mode, a gentler one is a zero-torque glide (more decel than the stock gas lookup gives it), and the
+driver's pedals end the mode.
 """
 from dataclasses import dataclass
 
@@ -52,15 +56,16 @@ class Band:
 # City band (set speed under HIGHWAY_SET_MIN): 1.0 m/s ~ 2.2 mph under, 0.6 m/s ~ 1.3 mph over
 CITY_BAND = Band(below=1.0, above=0.6, overspeed_margin=1.0)
 # Highway: the set speed at or above 55 mph
-HIGHWAY_SET_MIN = 55.0 * MPH
+HIGHWAY_SET_MIN = 54.5 * MPH  # a displayed 55 is 88.0 kph = 54.68 mph (1.6 kph steps), so compare at 54.5
 # The band floor never goes under 55 mph (a rolling hazard on a climb), but always leaves at least 1 mph of band
 HIGHWAY_FLOOR = 55.0 * MPH
 HIGHWAY_MIN_BELOW = 1.0 * MPH
 HIGHWAY_OVERSPEED_MARGIN = 0.3  # m/s past the band top
 HIGHWAY_GLIDE_ABOVE = 1.5 * MPH
-# "narrow" is the default (closer to the city behavior); "wide" is the -7/+4 mph of the Drive with Load write-up
+# "narrow" is the default, -5/+3 mph (owner 2026-12-12: slower than that would hold up traffic); "wide" is the -7/+4 mph
+# of the Drive with Load write-up
 HIGHWAY_PROFILES = {
-  "narrow": Band(below=4.0 * MPH, above=3.0 * MPH, overspeed_margin=HIGHWAY_OVERSPEED_MARGIN,
+  "narrow": Band(below=5.0 * MPH, above=3.0 * MPH, overspeed_margin=HIGHWAY_OVERSPEED_MARGIN,
                  glide_above=HIGHWAY_GLIDE_ABOVE, highway=True),
   "wide": Band(below=7.0 * MPH, above=4.0 * MPH, overspeed_margin=HIGHWAY_OVERSPEED_MARGIN,
                glide_above=HIGHWAY_GLIDE_ABOVE, highway=True),
@@ -77,18 +82,34 @@ def band_for(v_set: float, profile: str | None = DEFAULT_PROFILE) -> Band:
   return Band(below=below, above=hw.above, overspeed_margin=hw.overspeed_margin, glide_above=hw.glide_above, highway=True)
 
 
-# The plan asking for this much net braking passes through, brakes allowed, unless it is only the cruise trim below
-BRAKE_PASS_FORCE = -0.45
-# Over the set speed on a free road the cruise planner asks accel = -CRUISE_TRIM_GAIN * (v - v_set): route
-# 00000005--252bea28c6, 427 samples at 0.05-1.5 m/s over, residual +-0.03. Inside the band that decel is the set-speed
-# trim, not a lead: the car glides instead (that drive braked every 4-5 s at +0.3-0.5 m/s on a light downhill). Any
-# decel deeper than the trim by CRUISE_TRIM_TOL (a closing lead, a curve, a speed limit) still brakes. With the planner's
-# dead zone (starpilot/longitudinal/cruise_deadband.py) the cruise ask is smaller still, so it always counts as the trim.
-CRUISE_TRIM_GAIN = 1.02
+# The planner's cruise ask under the dead zone (starpilot/longitudinal/cruise_deadband.py imports these): 0 inside the
+# band, and over it -DEADBAND_OVERSPEED_GAIN per m/s past the band top, no deeper than DEADBAND_OVERSPEED_MAX_DECEL
+# (regen-only on route 00000005--252bea28c6: brake asks above -0.5 m/s^2 met with ~no friction, 0x20D ~0).
+DEADBAND_OVERSPEED_GAIN = 0.5
+DEADBAND_OVERSPEED_MAX_DECEL = 0.45
+# A plan within this of that ask is the cruise trim: the car glides it instead of braking. Anything deeper (a closing
+# lead, a curve, a speed limit, or the stock planner's own -1.02 per m/s trim when the dead zone is off under a ceiling)
+# is a real decel and brakes. (Fitted to the stock -1.02 trim before, the tolerance grew with overspeed: at 3 mph over a
+# lead asking -1.47 m/s^2 counted as trim and glided.)
 CRUISE_TRIM_TOL = 0.10
-# Once braking has passed through, the mode takes over again only after the plan eases above this and the speed is
-# back under the band top (hysteresis: the brake and the glide must not alternate frame to frame)
+
+
+def deadband_cruise_request(speed_error: float, band: Band) -> float:
+  """The dead zone's cruise accel ask for this speed error (v_ego - v_set), before its build-up ramp."""
+  if speed_error <= band.above:
+    return 0.0
+  return max(-DEADBAND_OVERSPEED_MAX_DECEL, -DEADBAND_OVERSPEED_GAIN * (speed_error - band.above))
+# Once braking has passed through, the mode takes over again only after the ask eases above this and the speed is
+# back under the band top (hysteresis: the brake and the glide must not alternate frame to frame). Without the old
+# "or cruise trim" exit, a descent steeper than road load holds at the band top on regen instead of cycling brake/glide
+# every ~4 s (4-6 % at 70 mph in the review's closed-loop model).
 BRAKE_RESUME_FORCE = -0.10
+# Brake/glide threshold for any slowdown: under OVERSPEED_GLIDE_FORCE (the Bosch-A brake request's own on threshold,
+# bosch_longitudinal.BOSCH_A_BRAKE_FORCE_ON) the car brakes; a gentler force glides at zero torque rather than going
+# through the gas lookup (force -0.1 is gas ~70, a push). Hysteresis while braking: zero-torque glide again only above
+# OVERSPEED_GLIDE_RESUME (without it a 3 % descent at 60 mph switched glide/brake 749 times in a minute).
+OVERSPEED_GLIDE_FORCE = -0.20
+OVERSPEED_GLIDE_RESUME = -0.05
 # Below this speed the normal gas/brake path runs (stop-and-go)
 MIN_SPEED = 8.0  # m/s, ~18 mph
 
@@ -173,7 +194,9 @@ class DriveWithLoad:
     self.mode = MODE_PASS
     self.recovering = False
     self.braking = False
+    self.hold_braking = False
     self.gliding_down = False
+    self.fast_glide = False  # GLIDE for a real slowdown: the glide gas is applied at once, not ramped
 
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
              raw_plan_force: float | None = None, plan_accel: float | None = None,
@@ -194,16 +217,40 @@ class DriveWithLoad:
 
     speed_error = v_ego - v_set
     overspeed = speed_error > band.above + band.overspeed_margin
-    cruise_trim = (plan_accel is not None and speed_error > 0.0 and
-                   plan_accel >= -CRUISE_TRIM_GAIN * speed_error - CRUISE_TRIM_TOL)
-    if overspeed or (brake_force < BRAKE_PASS_FORCE and not cruise_trim):
+    # cruise_only: the plan is no more than the dead zone's own cruise ask (0 in the band, the gentle over-band trim
+    # above it, the recover push below it). Anything deeper is a real slowdown (a lead, a curve, a speed limit, or the
+    # stock trim with the dead zone off under a ceiling), and real slowdowns are decided on the plan's accel, not on the
+    # net force: a lead asking -0.6 at 70 mph is only force -0.33, which the old -0.45 force threshold glided.
+    cruise_only = plan_accel is not None and plan_accel >= deadband_cruise_request(speed_error, band) - CRUISE_TRIM_TOL
+    real_decel = not cruise_only and brake_force < 0.0
+    self.fast_glide = False
+    if overspeed or (real_decel and brake_force < OVERSPEED_GLIDE_FORCE):
       self.braking = True
-    elif self.braking and speed_error <= band.above and (brake_force > BRAKE_RESUME_FORCE or cruise_trim):
-      # the cruise trim keeps asking for decel until the set speed, so back in the band is enough
+    elif self.braking and speed_error <= band.above and brake_force > BRAKE_RESUME_FORCE:
+      # back under the band top and the ask has eased; on a descent steeper than road load the force stays under
+      # BRAKE_RESUME_FORCE, so the hold keeps the speed at the band top on regen rather than gliding back over it
       self.braking = False
+      self.hold_braking = False
     if self.braking:
-      self.mode, self.recovering, self.gliding_down = MODE_PASS, False, False
+      self.recovering, self.gliding_down = False, False
+      # brake/glide hysteresis on the deeper (unshaped) ask: brakes under OVERSPEED_GLIDE_FORCE, zero-torque glide again
+      # only above OVERSPEED_GLIDE_RESUME. A force between them never goes through the gas lookup (force -0.1 is gas
+      # ~70 and force +0.2 gas ~255, both pushes), so the car never drives while it is meant to be slowing.
+      if self.hold_braking:
+        self.hold_braking = brake_force <= OVERSPEED_GLIDE_RESUME
+      else:
+        self.hold_braking = brake_force < OVERSPEED_GLIDE_FORCE
+      if not self.hold_braking:
+        self.mode, self.fast_glide = MODE_GLIDE, not cruise_only
+        return 0.0, False
+      self.mode = MODE_PASS
       return plan_force, True
+
+    if real_decel:
+      # a slowdown gentler than the brake: zero torque at once (no ramp from the cruise gas), never a push
+      self.recovering, self.gliding_down = False, False
+      self.mode, self.fast_glide = MODE_GLIDE, True
+      return 0.0, False
 
     if speed_error < -band.below:
       self.recovering = True
@@ -211,10 +258,6 @@ class DriveWithLoad:
       self.recovering = False
     if self.recovering:
       self.gliding_down = False
-      if plan_force < 0.0:
-        # under the band but the plan slows the car (a curve, a speed limit, a lead): pass it through, brakes allowed
-        self.mode = MODE_PASS
-        return plan_force, True
       self.mode = MODE_RECOVER
       return plan_force, False
 

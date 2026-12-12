@@ -18,21 +18,22 @@ Only the cruise candidate changes: the lead MPC, curve and speed-limit ceilings 
 and the planner still takes the lowest candidate, so any lead or curve braking passes through untouched and is never
 slowed by the ramp here.
 """
-from opendbc.car.honda.bosch_coast import MIN_SPEED, band_for
+from opendbc.car.honda.bosch_coast import DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, band_for
 from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from opendbc.car.honda.values import CAR
 from openpilot.starpilot.car.honda.longitudinal import DRIVE_WITH_LOAD_FLAG, read_drive_with_load
 
 # m/s^2 per m/s. Recover aims at the set speed but ends at the band middle, so it still asks something there and
 # crosses it (aimed at the middle it would only approach it and never end). City band: 0.4 at the band bottom
-# (1.0 m/s under), 0.08 at the middle. Highway narrow band: 0.72 at 4 mph under, 0.09 at the middle; the
-# highway wide band asks 1.25 at 7 mph under, which get_cruise_accel's own clip holds to about 0.6.
+# (1.0 m/s under), 0.08 at the middle. Highway narrow band: 0.89 at 5 mph under, 0.18 at the middle; wide: 1.25 at
+# 7 mph under. get_cruise_accel clips at about 0.72-0.75 at 65-70 mph (get_max_accel), and on the Bosch-A Accord the
+# HumanAcceleration cap (relaxed/standard) holds the planner's output to about 0.58 there.
 RECOVER_GAIN = 0.4
-# Above the band: 0.5 m/s past the edge asks -0.25. Was 1.0 per m/s over the set speed.
-OVERSPEED_GAIN = 0.5
-# Never deeper than this: on route 00000005--252bea28c6 brake asks above -0.5 m/s^2 were met by regen with ~no friction
-# (0x20D ~0), so the over-speed hold stays regen. Leads and curves are other candidates and are not limited.
-OVERSPEED_MAX_DECEL = 0.45
+# Above the band: 0.5 per m/s past the edge (0.5 m/s past asks -0.25), never deeper than 0.45 so the over-speed hold
+# stays regen. Shared with the car side (bosch_coast.py), which glides any plan within 0.1 of this ask and brakes
+# anything deeper. Leads and curves are other planner candidates and are not limited. Was 1.0 per m/s over the set.
+OVERSPEED_GAIN = DEADBAND_OVERSPEED_GAIN
+OVERSPEED_MAX_DECEL = DEADBAND_OVERSPEED_MAX_DECEL
 # m/s^2 per s the request may grow by (a 0.4 recover start takes 1 s); shrinking toward 0 is never limited
 RAMP_RATE = 0.4
 # A ceiling (curve speed, speed limit, navigation) lowering the cruise speed under the driver's set speed by more than
@@ -79,7 +80,11 @@ class CruiseDeadband:
     if not (self.enabled and active and v_ego >= MIN_SPEED and v_cruise > 0.0) or ceiling:
       self.reset()
       return error
-    target = self.target(error, v_cruise)
+    # the band and its error from the driver's set speed, as the car side (bosch_coast) sees it from hudControl.setSpeed:
+    # a ceiling just inside CEILING_TOL would otherwise move the planner's band top under the car's and its over-band
+    # trim past the car's cruise_only tolerance
+    base = v_set if v_set is not None else v_cruise
+    target = self.target(base - v_ego, base)
     step = RAMP_RATE * dt
     if target >= 0.0:
       # building a request is ramped; easing it back toward 0 (or crossing to the other side) is immediate

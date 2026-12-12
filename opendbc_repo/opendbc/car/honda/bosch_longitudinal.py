@@ -184,6 +184,7 @@ class BoschLongitudinal:
     # apply. Drive with Load reshapes only a plan the cruise candidate made; anything else (lead, e2e, unknown) is stock.
     self.plan_source = None
     self.cruise_source_s = 0.0
+    self.coast_active = False
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -288,9 +289,10 @@ class BoschLongitudinal:
       # engages after CRUISE_SOURCE_DWELL_S of cruise (in experimental mode min() can alternate cruise/e2e frame to
       # frame) and drops on the first frame of anything else
       self.cruise_source_s = self.cruise_source_s + 2 * DT_CTRL if self.plan_source == "cruise" else 0.0
+      self.coast_active = bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
+                               self.cruise_source_s >= CRUISE_SOURCE_DWELL_S)
       coast_target, brakes_allowed = self.coast.update(
-        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed,
-        CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and self.cruise_source_s >= CRUISE_SOURCE_DWELL_S,
+        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed, self.coast_active,
         actuators.longControlState,
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))
@@ -358,8 +360,8 @@ class BoschLongitudinal:
         commanded = gas_pedal_force
       else:
         commanded = float(np.interp(self.gas, self.params.BOSCH_GAS_LOOKUP_V, self.params.BOSCH_GAS_LOOKUP_BP)) / max(launch_factor, 0.1)
-      self.coast.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None),
-                                   bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed))
+      self.coast.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None), self.coast_active,
+                                   road_load=wind_brake_mps2 * self.bosch_wind_factor)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):

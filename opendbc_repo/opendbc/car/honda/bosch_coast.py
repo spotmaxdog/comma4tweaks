@@ -150,28 +150,41 @@ HIGHWAY_CAP_MIN_HEADROOM = 0.03
 DECLUTCH_PRIOR = 0.45
 DECLUTCH_MIN = 0.25
 DECLUTCH_MAX = 0.90
-DECLUTCH_BP = [22.0, 26.0, 30.0, 34.0]  # m/s (49, 58, 67, 76 mph); learned values interpolate between them
+# m/s (49, 58, 67, 76, 80, 90 mph). Each speed learns into its own neighbouring bins; nothing is learned outside
+# DECLUTCH_BP[0] - 2 .. DECLUTCH_BP[-1] + 1 m/s (90 mph and up no longer pulls the 76 mph value).
+DECLUTCH_BP = [22.0, 26.0, 30.0, 34.0, 36.0, 40.0]
 # Lockup (direct drive) on the Accord hybrid: engine rpm locked to road speed. Route 00000005--252bea28c6: a single
 # narrow peak at 75-80 rpm per m/s (1164 samples at 35-46 mph); 60 mph locked is about 2080 rpm.
 LOCKUP_RPM_PER_MPS = 77.5
 LOCKUP_RATIO_TOL = 4.0         # rpm per m/s
 ENGINE_ON_RPM = 300.0
 KICKDOWN_RPM_MARGIN = 150.0    # rpm over the locked rpm: the engine revving free of the wheels (serial mode)
-# Learning. A kickdown counts after KICK_CONFIRM_S of engine rpm over the locked rpm, following LOCK_MIN_S locked,
-# with the commanded force at least KICK_MIN_FRACTION of the estimate (a low-load unlock is the hybrid's own choice,
-# e.g. battery charging, not a declutch). The force taken is the highest commanded over the last KICK_LOOKBACK_S (the
-# powertrain reacts late). Lockup holding at KICK_MIN_FRACTION.. above the estimate for HOLD_MIN_S raises it.
+# Learning brackets the declutch force from both sides, only while Drive with Load drives (cruise plan, no pedals):
+#  - lockup held at force f for HOLD_CONFIRM_S (the lowest force of that window) means declutch >= f: the estimate rises
+#    to f at once (a measured lower bound)
+#  - a kickdown (KICK_CONFIRM_S of rpm over the locked line, after LOCK_MIN_S locked) at force f moves the estimate
+#    KICK_LEARN of the way to f, up or down. f is the last force lockup still held: the force can step past the declutch
+#    in one frame (RECOVER rises up to 60 gas per frame), so the kickdown frame's own force overstates it
+#  - LOAD at the cap never raises it (it holds 85 % of the estimate, below it by design): the upward evidence comes from
+#    the pushes past the cap the mode already makes (RECOVER below the band). A probe that crept the cap up in LOAD
+#    settled where the cap, not the estimate, met the declutch: the 15 % margin gone and a kickdown every ~30 s of climb
+#  - a kickdown still on at the cap KICK_REPEAT_S after a confirmed one counts again (the cap is still too high; at worst
+#    the estimate undershoots by the hybrid's relock hysteresis, and the next push past the cap raises it again); one that starts
+#    without a second of lockup before it (a climb pushing straight through) counts once it has stayed on at the cap for
+#    KICK_REPEAT_S. Either way never from a force under road load + KICK_ABOVE_ROAD, so a long serial-mode stretch at
+#    a steady cruise force can pull the cap down at most to that, and the next push past the cap raises it again
+# Kickdowns that say nothing about the declutch are ignored: under KICK_MIN_FRACTION of the estimate or under road load
+# + KICK_ABOVE_ROAD (a low-load unlock: charging, an engine restart), or with the flat-road load already at
+# DRAG_FORCED_FRACTION of the estimate (drag forces it, e.g. 90 mph).
 LOCK_MIN_S = 1.0
 KICK_CONFIRM_S = 0.3
-KICK_LOOKBACK_S = 0.6
 KICK_MIN_FRACTION = 0.6
-KICK_LEARN = 0.5           # fraction of the way to a measured kickdown force (down only)
-# A kickdown that lasts under load is a declutch the cap still causes: it counts again every KICK_REPEAT_S (each one
-# ~7.5 % lower at the cap), or a cap above the real declutch point would hold the car out of lockup for a whole climb
+KICK_ABOVE_ROAD = 0.02   # a charging unlock on a flat road happens at road load itself
+DRAG_FORCED_FRACTION = 0.95
+KICK_LEARN = 0.5
 KICK_REPEAT_S = 2.0
-HOLD_MIN_S = 2.0
-HOLD_LEARN_RATE = 0.05     # per s of the way toward 1.02 x a force lockup held (up only)
-DECLUTCH_VERSION = 1
+HOLD_CONFIRM_S = 0.5
+DECLUTCH_VERSION = 2       # version 1 maps (four bins to 76 mph) are refused: the prior is used instead
 
 MODE_PASS, MODE_LOAD, MODE_GLIDE, MODE_RECOVER = "pass", "load", "glide", "recover"
 
@@ -191,65 +204,91 @@ def lockup_state(engine_rpm: float | None, v_ego: float) -> str:
 
 
 class DeclutchLearner:
-  """The declutch force (net force, m/s^2) per speed, learned from kickdowns out of lockup and from lockup holding."""
+  """The declutch force (net force, m/s^2) per speed, bracketed from lockup holding (a lower bound) and kickdowns."""
   def __init__(self, dt: float):
     self.dt = dt
     self.est = [DECLUTCH_PRIOR] * len(DECLUTCH_BP)
     self.state = "unknown"
-    self.locked_s = 0.0
-    self.kick_s = 0.0
-    self.hold_s = 0.0
-    self.recent: list[float] = []
     self.events = 0          # kickdowns learned this drive
     self.changed = False
+    self._reset_episode()
+
+  def _reset_episode(self):
+    self.locked_s = 0.0
+    self.kick_s = 0.0
+    self.hold_window: list[float] = []
+    self.kick_onset_force = None
+    self.last_locked_force = None
+    self.first_kick = None
 
   def estimate(self, v_ego: float) -> float:
     return float(np.interp(v_ego, DECLUTCH_BP, self.est))
 
-  def _learn(self, v_ego: float, target: float, gain: float):
-    # spread over the two neighbouring speed bins by their interpolation weights
+  @staticmethod
+  def _weights(v_ego: float):
+    if not DECLUTCH_BP[0] - 2.0 <= v_ego <= DECLUTCH_BP[-1] + 1.0:
+      return None
     idx = int(np.clip(np.searchsorted(DECLUTCH_BP, v_ego) - 1, 0, len(DECLUTCH_BP) - 2))
-    lo, hi = DECLUTCH_BP[idx], DECLUTCH_BP[idx + 1]
-    frac = float(np.clip((v_ego - lo) / (hi - lo), 0.0, 1.0))
-    for k, weight in ((idx, 1.0 - frac), (idx + 1, frac)):
-      self.est[k] = float(np.clip(self.est[k] + gain * weight * (target - self.est[k]), DECLUTCH_MIN, DECLUTCH_MAX))
+    frac = float(np.clip((v_ego - DECLUTCH_BP[idx]) / (DECLUTCH_BP[idx + 1] - DECLUTCH_BP[idx]), 0.0, 1.0))
+    return ((idx, 1.0 - frac), (idx + 1, frac))
+
+  def _learn(self, v_ego: float, target: float, gain: float, raise_only: bool = False):
+    for k, weight in self._weights(v_ego) or ():
+      new = self.est[k] + gain * weight * (target - self.est[k])
+      if raise_only:
+        new = max(new, self.est[k])
+      self.est[k] = float(np.clip(new, DECLUTCH_MIN, DECLUTCH_MAX))
     self.changed = True
 
-  def observe(self, force: float, v_ego: float, engine_rpm: float | None, active: bool):
-    """One frame: the net force actually commanded (after the gas ramps), only while the mode drives (no pedals)."""
+  def _informative(self, f_kick: float, est: float, road_load: float | None) -> bool:
+    if road_load is not None and (f_kick < road_load + KICK_ABOVE_ROAD or road_load >= DRAG_FORCED_FRACTION * est):
+      return False
+    return f_kick >= KICK_MIN_FRACTION * est
+
+  def observe(self, force: float, v_ego: float, engine_rpm: float | None, active: bool,
+              road_load: float | None = None, at_cap: bool = False):
+    """One frame: the net force actually commanded (after the gas ramps), only while Drive with Load drives."""
     self.state = lockup_state(engine_rpm, v_ego)
-    if not active or v_ego < DECLUTCH_BP[0] - 2.0:
-      self.locked_s = self.kick_s = self.hold_s = 0.0
-      self.recent.clear()
+    if not active or self._weights(v_ego) is None:
+      self._reset_episode()
       return
-    self.recent.append(force)
-    del self.recent[:-max(1, int(round(KICK_LOOKBACK_S / self.dt)))]
     est = self.estimate(v_ego)
     if self.state == "locked":
       self.locked_s += self.dt
       self.kick_s = 0.0
-      if force > est * KICK_MIN_FRACTION and force * 1.02 > est:
-        self.hold_s += self.dt
-        if self.hold_s >= HOLD_MIN_S:
-          self._learn(v_ego, force * 1.02, HOLD_LEARN_RATE * self.dt)
-      else:
-        self.hold_s = 0.0
+      self.kick_onset_force = None
+      self.last_locked_force = force
+      self.first_kick = None
+      self.hold_window.append(force)
+      del self.hold_window[:-max(1, int(round(HOLD_CONFIRM_S / self.dt)))]
+      held = min(self.hold_window)
+      if self.locked_s >= HOLD_CONFIRM_S and held > est:
+        self._learn(v_ego, held, 1.0, raise_only=True)  # lockup held there: the declutch is at least that
     elif self.state == "kickdown":
-      self.hold_s = 0.0
-      was_locked = self.locked_s >= LOCK_MIN_S
+      self.hold_window.clear()
+      if self.kick_onset_force is None:
+        self.kick_onset_force = force if self.last_locked_force is None else min(force, self.last_locked_force)
       self.kick_s += self.dt
-      first = was_locked and self.kick_s >= KICK_CONFIRM_S
-      repeat = (not was_locked) and self.kick_s >= KICK_REPEAT_S
-      if first or repeat:
-        f_kick = max(self.recent)
-        if f_kick >= est * KICK_MIN_FRACTION and f_kick < est:
-          self._learn(v_ego, f_kick, KICK_LEARN)
+      if self.first_kick is None:
+        after_lock = self.locked_s >= LOCK_MIN_S and self.kick_s >= KICK_CONFIRM_S
+        # a climb can push the force through the declutch before a full second of lockup: a kickdown that stays on at the
+        # cap for KICK_REPEAT_S, clearly above road load, is the cap's own (bounded: never under road load + 0.02)
+        at_cap_kick = at_cap and self.kick_s >= KICK_REPEAT_S
+        if after_lock or at_cap_kick:
+          f_kick = self.kick_onset_force  # where lockup let go, also when counted late (the cap force would overstate it)
+          if self._informative(f_kick, est, road_load):
+            self._learn(v_ego, f_kick, KICK_LEARN)
+            self.events += 1
+            self.first_kick = f_kick
+            self.kick_s = 0.0
+          self.locked_s = 0.0
+      elif at_cap and self.kick_s >= KICK_REPEAT_S:
+        if self._informative(force, est, road_load):
+          self._learn(v_ego, force, KICK_LEARN)
           self.events += 1
-        self.locked_s = 0.0   # the first event needs lockup before it; repeats follow every KICK_REPEAT_S
-        if repeat:
-          self.kick_s = 0.0
+        self.kick_s = 0.0
     else:
-      self.locked_s = self.kick_s = self.hold_s = 0.0
+      self._reset_episode()
 
   def to_dict(self) -> dict:
     return {"version": DECLUTCH_VERSION, "bp": list(DECLUTCH_BP), "est": [round(x, 4) for x in self.est]}
@@ -376,6 +415,9 @@ class DriveWithLoad:
     self.mode = MODE_LOAD
     return float(np.clip(plan_force, 0.0, self.cap)), False
 
-  def observe_commanded(self, force: float, v_ego: float, engine_rpm: float | None, active: bool):
-    """The net force the car actually commanded this frame (after the gas ramps), for the declutch learner."""
-    self.declutch.observe(force, v_ego, engine_rpm, active)
+  def observe_commanded(self, force: float, v_ego: float, engine_rpm: float | None, active: bool,
+                        road_load: float | None = None):
+    """The net force the car actually commanded this frame (after the gas ramps), for the declutch learner. active:
+    Drive with Load drives this plan (the same condition update() got): stock lead/e2e frames teach nothing."""
+    at_cap = self.mode == MODE_LOAD and force >= 0.95 * self.cap
+    self.declutch.observe(force, v_ego, engine_rpm, active and self.mode != MODE_PASS, road_load, at_cap)

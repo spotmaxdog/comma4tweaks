@@ -22,7 +22,10 @@ def subscribe(subscribed_services: list[str]) -> bool:
 
 
 def plan_source(sm, now_ns: int | None = None) -> str | None:
-  """The planner's current plan source ('cruise', 'lead0', 'e2e', ...), or None when it cannot be trusted."""
+  """The planner's current plan source ('cruise', 'lead0', 'e2e', ...), or None when it cannot be trusted. A plan
+  labelled cruise counts only with no lead at all and no stop: the planner tags its force-stop / stop-line candidate as
+  cruise, and lead shapers (inside_gap_cap, far follow, the Bosch-A step/release/stop-gap) lower the target after the
+  source was picked, so a cruise label with a lead present can be a lead-shaped slowdown."""
   try:
     # optional input: never part of card's alive/valid/frequency checks (card's SubMaster can be rebuilt without them)
     for ignored in (sm.ignore_alive, sm.ignore_valid, sm.ignore_average_freq):
@@ -31,15 +34,21 @@ def plan_source(sm, now_ns: int | None = None) -> str | None:
     if not sm.valid[SERVICE] or sm.recv_frame[SERVICE] == 0:
       return None
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
-    if now_ns - sm.logMonoTime[SERVICE] > STALE_NS:
+    stamp = sm.logMonoTime[SERVICE]
+    if not 0 < stamp <= now_ns or now_ns - stamp > STALE_NS:
       return None
-    return str(sm[SERVICE].longitudinalPlanSource)
+    plan = sm[SERVICE]
+    source = str(plan.longitudinalPlanSource)
+    if source == "cruise" and (plan.hasLead or plan.shouldStop):
+      return "cruise_shaped"
+    return source
   except (KeyError, AttributeError, TypeError):
     return None
 
 
-def update(card) -> None:
+def update(card, now_ns: int | None = None) -> None:
+  """now_ns: card's own clock for this frame (replay-aware), the clock longitudinalPlan's logMonoTime is compared with."""
   controller = getattr(card.CI, "CC", None)
   owner = getattr(controller, "bosch_longitudinal", None)
   if owner is not None and hasattr(owner, "set_plan_source"):
-    owner.set_plan_source(plan_source(card.sm))
+    owner.set_plan_source(plan_source(card.sm, now_ns))

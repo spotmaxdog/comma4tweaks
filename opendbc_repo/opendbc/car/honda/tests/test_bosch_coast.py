@@ -182,68 +182,132 @@ def test_highway_cap_is_85_percent_of_declutch():
   assert abs(d.cap - bc.DWL_FRACTION * d.declutch.estimate(70 * MPH)) < 1e-9
 
 
-def _drive(learner, seconds, force, v, rpm):
+def _drive(learner, seconds, force, v, rpm, road=None, at_cap=False):
   for _ in range(int(round(seconds / DT))):
-    learner.observe(force, v, rpm, True)
+    learner.observe(force, v, rpm, True, road, at_cap)
 
 
-def test_declutch_learner():
+def _climb_with_pushes(learner, v, true_dc, road, minutes=10.0, ramp=0.4):
+  """A highway at v: steady LOAD at the cap, with a RECOVER push (ramping at `ramp` m/s^2 per s up to cap + 0.5) every
+  20 s. The engine kicks down whenever the commanded force is over true_dc. Returns the final estimate."""
+  locked = bc.LOCKUP_RPM_PER_MPS * v
+  t, force, pushing = 0.0, 0.0, False
+  while t < minutes * 60.0:
+    cap = load_cap(v, HIGHWAY_PROFILES["narrow"], road, learner.estimate(v))
+    if int(t / DT) % int(20.0 / DT) == 0:
+      pushing = True
+    target = cap + 0.5 if pushing else cap
+    force = min(target, force + ramp * DT) if target > force else target
+    if pushing and force >= cap + 0.5:
+      pushing = False
+    learner.observe(force, v, locked + 700 if force > true_dc else locked, True, road, at_cap=not pushing)
+    t += DT
+  return learner.estimate(v)
+
+
+def test_declutch_learner_brackets_from_both_sides():
   v = 26.0  # a breakpoint: all of the learning lands on one bin
   locked = bc.LOCKUP_RPM_PER_MPS * v
   kick = locked + 600
   dl = bc.DeclutchLearner(DT)
   assert lockup_state(locked, v) == "locked" and lockup_state(kick, v) == "kickdown"
   assert lockup_state(0.0, v) == "off" and lockup_state(None, v) == "unknown"
-  # a kickdown at force 0.38 after 2 s locked: the estimate moves halfway from the prior (0.45) toward 0.38
-  _drive(dl, 2.0, 0.38, v, locked)
-  _drive(dl, 0.4, 0.38, v, kick)
-  assert dl.events == 1 and abs(dl.estimate(v) - (0.45 + bc.KICK_LEARN * (0.38 - 0.45))) < 1e-6
-  # staying kicked down under load counts again every KICK_REPEAT_S (the cap is still above the declutch point)
-  e1 = dl.estimate(v)
-  _drive(dl, bc.KICK_REPEAT_S + 0.05, 0.85 * e1, v, kick)
-  assert dl.events == 2 and dl.estimate(v) < e1
-  # converges under a real declutch of 0.30 within a climb's worth of time when the car holds 85 % of the estimate
-  dl3 = bc.DeclutchLearner(DT)
-  t = 0.0
-  while dl3.estimate(v) * bc.DWL_FRACTION >= 0.30 and t < 60.0:
-    force = bc.DWL_FRACTION * dl3.estimate(v)
-    dl3.observe(force, v, kick if force > 0.30 else locked, True)
-    t += DT
-  assert t < 15.0, t
-  # a low-load unlock (the hybrid's own choice, e.g. charging) teaches nothing
-  e = dl.estimate(v)
-  _drive(dl, 2.0, 0.10, v, locked)
-  _drive(dl, 0.4, 0.10, v, kick)
-  assert dl.estimate(v) == e
-  # a short rpm blip (under KICK_CONFIRM_S) is not a kickdown (force under the estimate, so no hold learning either)
-  _drive(dl, 2.0, 0.30, v, locked)
-  _drive(dl, 0.1, 0.30, v, kick)
-  _drive(dl, 0.1, 0.30, v, locked)
-  assert dl.estimate(v) == e
-  # lockup holding at a force over the estimate for longer than HOLD_MIN_S raises it, toward 1.02 x that force
-  _drive(dl, 10.0, 0.50, v, locked)
-  assert e < dl.estimate(v) < 0.51
-  # never outside the bounds
-  _drive(dl, 600.0, 2.0, v, locked)
-  assert dl.estimate(v) <= bc.DECLUTCH_MAX
-  # pedals or long control off: nothing is learned
+  # lockup held at 0.55 for 0.5 s: the declutch is at least 0.55, at once
+  _drive(dl, 1.0, 0.55, v, locked, road=0.1)
+  assert abs(dl.estimate(v) - 0.55) < 1e-9
+  # a kickdown at 0.50 after 1 s locked moves halfway to it (the onset force)
+  _drive(dl, 1.0, 0.50, v, locked, road=0.1)
+  _drive(dl, 0.4, 0.50, v, kick, road=0.1)
+  assert dl.events == 1 and abs(dl.estimate(v) - 0.525) < 1e-9
+  # a kickdown above the estimate raises it halfway (it used to be thrown away): lockup held to 0.52, then let go
   dl2 = bc.DeclutchLearner(DT)
+  _drive(dl2, 0.3, 0.30, v, locked, road=0.1)
+  _drive(dl2, 1.0, 0.52, v, locked, road=0.1)   # 0.5 s window min 0.52 > 0.45: the lower bound already lifts it to 0.52
+  assert abs(dl2.estimate(v) - 0.52) < 1e-9
+  _drive(dl2, 0.4, 0.60, v, kick, road=0.1)
+  # the force stepped 0.52 -> 0.60 at the kickdown: the bracket is the last force lockup held (0.52), not 0.60
+  assert dl2.events == 1 and abs(dl2.estimate(v) - 0.52) < 1e-9
+  # a kick from a lower held force jumping past (a one-frame RECOVER step) moves the estimate toward the held force
+  dl4 = bc.DeclutchLearner(DT)
+  _drive(dl4, 1.5, 0.30, v, locked, road=0.1)
+  _drive(dl4, 0.4, 0.65, v, kick, road=0.1)
+  assert abs(dl4.estimate(v) - (0.45 + bc.KICK_LEARN * (0.30 - 0.45))) < 1e-9
+
+
+def test_declutch_learner_ignores_what_says_nothing():
+  v = 26.0
+  locked = bc.LOCKUP_RPM_PER_MPS * v
+  kick = locked + 600
+  # 30 s in serial mode at a steady cruise force not at the cap (charging, an engine restart): no slide, no events
+  dl = bc.DeclutchLearner(DT)
+  _drive(dl, 30.0, 0.30, v, kick, road=0.20, at_cap=False)
+  assert dl.events == 0 and dl.estimate(v) == bc.DECLUTCH_PRIOR
+  # ...and at the cap it slides at most to road load + KICK_ABOVE_ROAD, never to the bottom
+  dl_cap = bc.DeclutchLearner(DT)
+  for _ in range(int(120 / DT)):
+    cap = bc.DWL_FRACTION * dl_cap.estimate(v)
+    dl_cap.observe(cap, v, kick, True, 0.20, at_cap=True)
+  assert dl_cap.estimate(v) * bc.DWL_FRACTION >= 0.20 + bc.KICK_ABOVE_ROAD - 0.01
+  # a low-load unlock after lockup (force under road load + 0.02): nothing
+  _drive(dl, 2.0, 0.21, v, locked, road=0.20)
+  _drive(dl, 0.4, 0.21, v, kick, road=0.20)
+  assert dl.events == 0 and dl.estimate(v) == bc.DECLUTCH_PRIOR
+  # a short rpm blip (under KICK_CONFIRM_S): nothing
+  _drive(dl, 2.0, 0.40, v, locked, road=0.20)
+  _drive(dl, 0.1, 0.40, v, kick, road=0.20)
+  _drive(dl, 0.1, 0.40, v, locked, road=0.20)
+  assert dl.estimate(v) == bc.DECLUTCH_PRIOR
+  # drag-forced (flat-road load at 95 % of the estimate, e.g. 90 mph): a kickdown teaches nothing
+  _drive(dl, 2.0, 0.44, v, locked, road=0.43)
+  _drive(dl, 0.4, 0.44, v, kick, road=0.43)
+  assert dl.events == 0
+  # not driving (pedals, long off, or a stock lead/e2e plan): nothing
+  dl3 = bc.DeclutchLearner(DT)
   for _ in range(100):
-    dl2.observe(0.40, v, locked, False)
-  for _ in range(20):
-    dl2.observe(0.40, v, kick, False)
-  assert dl2.events == 0 and not dl2.changed
+    dl3.observe(0.60, v, locked, False)
+  assert dl3.estimate(v) == bc.DECLUTCH_PRIOR and not dl3.changed
+  # outside the learned speeds (over 91 mph): nothing, and the 90 mph bin is untouched
+  _drive(dl3, 5.0, 0.60, 42.0, bc.LOCKUP_RPM_PER_MPS * 42.0, road=0.45)
+  assert dl3.est == [bc.DECLUTCH_PRIOR] * len(bc.DECLUTCH_BP)
+
+
+def test_declutch_learner_finds_the_point_at_80_mph():
+  # 80 mph is its own speed now, and RECOVER pushes bracket the declutch from both sides
+  v = 80 * MPH
+  road = wind(v)
+  for true_dc in (0.55, 0.62):
+    est = _climb_with_pushes(bc.DeclutchLearner(DT), v, true_dc, road)
+    assert abs(est - true_dc) < 0.03, (true_dc, est)
+  # a declutch under the prior is learned down where it stands clear of road load (60 mph: drag 0.20)
+  v60 = 60 * MPH
+  assert abs(_climb_with_pushes(bc.DeclutchLearner(DT), v60, 0.38, wind(v60)) - 0.38) < 0.03
+  # a declutch just over drag (70 mph: drag 0.267, declutch 0.30) is still learned: the cap ends under it
+  v70 = 70 * MPH
+  est = _climb_with_pushes(bc.DeclutchLearner(DT), v70, 0.30, wind(v70))
+  assert load_cap(v70, HIGHWAY_PROFILES["narrow"], wind(v70), est) < 0.30
+  # in LOAD alone (no pushes) the cap never raises itself into a kickdown: a higher true declutch is not chased
+  dl = bc.DeclutchLearner(DT)
+  locked = bc.LOCKUP_RPM_PER_MPS * v
+  for _ in range(int(600 / DT)):
+    cap = load_cap(v, HIGHWAY_PROFILES["narrow"], road, dl.estimate(v))
+    dl.observe(cap, v, locked + 700 if cap > 0.50 else locked, True, road, at_cap=True)
+  assert dl.estimate(v) == bc.DECLUTCH_PRIOR and dl.events == 0
+  # 80 mph learning stays near 80 mph: the 58 mph bin is untouched
+  dl = bc.DeclutchLearner(DT)
+  _climb_with_pushes(dl, v, 0.55, road, minutes=3.0)
+  assert dl.est[1] == bc.DECLUTCH_PRIOR
 
 
 def test_declutch_map_round_trip():
   dl = bc.DeclutchLearner(DT)
-  dl.est = [0.40, 0.42, 0.44, 0.46]
+  dl.est = [0.40, 0.42, 0.44, 0.46, 0.48, 0.50]
   data = dl.to_dict()
   fresh = bc.DeclutchLearner(DT)
-  assert fresh.load(data) and fresh.est == [0.40, 0.42, 0.44, 0.46]
-  # a map from different breakpoints, another version, or out of bounds is refused and the prior kept
-  for bad in ({**data, "version": 0}, {**data, "bp": [1, 2, 3, 4]}, {**data, "est": [0.4, 0.4, 0.4]}, {**data, "est": [0.0] * 4},
-              None, "x"):
+  assert fresh.load(data) and fresh.est == [0.40, 0.42, 0.44, 0.46, 0.48, 0.50]
+  # the old 4-bin map, other breakpoints, wrong length or out of bounds are refused and the prior kept
+  old = {"version": 1, "bp": [22.0, 26.0, 30.0, 34.0], "est": [0.4, 0.4, 0.4, 0.4]}
+  for bad in (old, {**data, "version": 0}, {**data, "bp": [1, 2, 3, 4, 5, 6]}, {**data, "est": [0.4] * 5},
+              {**data, "est": [0.0] * 6}, None, "x"):
     other = bc.DeclutchLearner(DT)
     assert not other.load(bad) and other.est == [bc.DECLUTCH_PRIOR] * len(bc.DECLUTCH_BP)
 

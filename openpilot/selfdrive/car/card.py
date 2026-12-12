@@ -165,6 +165,7 @@ def alpha_long_requested(params, *, is_release: bool) -> bool:
 
 class Car:
   icbm_on = False  # __init__ sets the real value; instances built without __init__ (tests, replay) stay stock
+  dwl_on = False  # likewise for Drive with Load's plan-source hook (drive_with_load_caller)
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
   CP: car.CarParams
@@ -1903,7 +1904,7 @@ class Car:
         update_icbm(self, CS, CC, now_nanos)
       if self.dwl_on:
         from openpilot.starpilot.car.honda.drive_with_load_caller import update as update_drive_with_load
-        update_drive_with_load(self)
+        update_drive_with_load(self, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:

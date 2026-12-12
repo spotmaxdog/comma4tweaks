@@ -89,6 +89,8 @@ class BoschLearningParams:
       tmp = self.declutch_path + ".tmp"
       with open(tmp, "w") as f:
         json.dump(self.declutch.to_dict(), f)
+        f.flush()
+        os.fsync(f.fileno())
       os.replace(tmp, self.declutch_path)
       self.declutch.changed = False
     except OSError:

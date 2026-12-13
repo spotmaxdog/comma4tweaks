@@ -7,6 +7,7 @@ from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_coast import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad)
+from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
@@ -52,6 +53,20 @@ BOSCH_A_LAUNCH_FREEZE_S = 1.0        # s; the launch window ends this long after
 BOSCH_A_LAUNCH_MOVE_V = 0.3          # m/s; the car counts as moving once vEgo first exceeds this
 BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while the window is open
 CRUISE_SOURCE_DWELL_S = 0.5          # s of cruise plan source before Drive with Load reshapes the plan
+# Accord hybrid creep feedforward (Bosch-A harness Accord with the HYBRID flag only). Incident route 7 (stop behind a
+# stopped car at a light, crawl at 0.42-0.47 m/s to ~3 ft until the driver braked): with BRAKE_REQUEST=1, no pedals,
+# aEgo 0.3 s after the command minus ACCEL_COMMAND, median by speed over the low-speed stops of routes 5 and 7
+# (RCA stop-control, both verifiers): +0.46..+0.59 at 0.15-0.3 m/s, +0.53..+0.55 at 0.3-0.45, +0.46..+0.47 at
+# 0.45-0.7, +0.18..+0.21 at 0.7-1.0, +0.16..+0.18 at 1.0-1.5, +0.07..+0.13 at 1.5-2.0. The same in stopping (+0.46)
+# as in pid (+0.54) and not grade. So a -0.5 command held aEgo at ~0 (ev1 646-648) and -0.85 gave only -0.15 (ev2
+# 744.5-746.6), and longcontrol has no integral (kiV [0.0], kp 0) to make it up. The table adds that shortfall back
+# under a braking plan (target below CREEP_FF_TARGET_MAX); a plan above it (a pull-away, a lead departing) gets
+# nothing on the same frame. Fitted-plant sim variant F: ev1 stops 3.33 m back (base 1.10 m), ev2 4.01 m (2.08 m);
+# the plant was fitted to the same data, so that gain is optimistic.
+CREEP_FF_BP = [0.05, 0.6, 1.0, 2.0]  # m/s, vEgo
+CREEP_FF_V = [0.5, 0.5, 0.25, 0.0]   # m/s^2 of extra brake
+CREEP_FF_TARGET_MAX = -0.1           # m/s^2; the plan target must be below this
+CREEP_FF_V_MIN = 0.01                # m/s; none at a standstill
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -131,6 +146,12 @@ class BoschABrakeEdge:
         self.release_s += self.dt
     return self.braking
 
+  def release(self):
+    """End the request now with no release gas ramp, as if it had never been made (limit_gas passes the gas through)."""
+    if self.braking:
+      self.braking = False
+      self.release_s = math.inf
+
   def limit_gas(self, gas: float) -> float:
     """Gas after a brake release rises from BOSCH_A_RELEASE_GAS_START to the lookup over ramp_s (shorter for a launch)."""
     if self.braking or self.release_s >= self.ramp_s or gas <= BOSCH_A_RELEASE_GAS_START:
@@ -174,7 +195,16 @@ class BoschLongitudinal:
     bosch_a = bosch_a_harness(cp)
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
-    self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    # the Accord keeps its extra brake down to a crawl (bosch_low_speed_brake.V_HOLD_MIN); every other car as before
+    self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL, hold_to_crawl=cp.carFingerprint == CAR.HONDA_ACCORD) if bosch_a else None
+    # Accord hybrid creep feedforward (CREEP_FF_*); creep_ff is the extra brake it added this frame (<= 0)
+    self.creep_ff_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and cp.flags & HondaFlags.HYBRID)
+    self.creep_ff = 0.0
+    # True while the brake request is on only because the creep feedforward pushed the force under
+    # BOSCH_A_BRAKE_FORCE_ON: that request must not keep its BOSCH_A_BRAKE_MIN_HOLD_S hold (no gas, up to 1.5 s) into a
+    # pull-away the plain force would have driven
+    self.creep_ff_edge = False
+    self.creep_approach = CreepApproachGate()  # when creep braking may apply (bosch_creep_approach.py)
     # Drive with load (bosch_coast.py): capped load in a speed band, zero load without regen. Bosch-A Accord only,
     # off until set_coast
     self.coast = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
@@ -274,6 +304,16 @@ class BoschLongitudinal:
                     not CS.out.gasPressed and not CS.out.brakePressed),
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    self.creep_ff = 0.0
+    # gate: bosch_creep_approach.py (armed while engaged; the owner accepts a later launch over a missed crawl)
+    approach = self.creep_ff_enabled and self.creep_approach.update(CS.out.vEgo, CC.longActive)
+    if (approach and CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
+        target < CREEP_FF_TARGET_MAX and CS.out.vEgo > CREEP_FF_V_MIN):
+      # in ACCEL_COMMAND and the force, so the brake request and edge see it; the learner below does not (learn_*)
+      ff = float(np.interp(CS.out.vEgo, CREEP_FF_BP, CREEP_FF_V))
+      creeped = float(np.clip(min(self.accel, self.accel - ff), self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+      self.creep_ff = min(0.0, creeped - self.accel)
+      self.accel = creeped
     if self.launch_tune_enabled:
       self._update_launch_window(actuators.longControlState == LongCtrlState.stopping, CC.longActive,
                                  CS.out.gasPressed, CS.out.brakePressed, CS.out.vEgo)
@@ -307,15 +347,17 @@ class BoschLongitudinal:
       # GLIDE sends a fixed gas, not the lookup's: plan - aEgo there says nothing about the gas factor
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open and
           self.coast_mode != MODE_GLIDE):
-        gas_error = self.accel - CS.out.aEgo
-        if gas_error != 0.0 and gas_pedal_force > min_gas:
+        # the learner sees the command and force without the creep feedforward (creep_ff is 0 on every other car)
+        learn_force = gas_pedal_force - self.creep_ff
+        gas_error = self.accel - self.creep_ff - CS.out.aEgo
+        if gas_error != 0.0 and learn_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
             gas_learn_speed = 150.0
           elif self.CP.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR):
             gas_learn_speed = 300.0
           else:
             gas_learn_speed = 50.0
-          gas_learn_force = gas_pedal_force
+          gas_learn_force = learn_force
           self.bosch_gas_factor = float(np.clip(self.bosch_gas_factor + gas_error / gas_learn_speed * gas_learn_force, 0.1, 3.0))
         if gas_error != 0.0 and (not CS.out.brakePressed) and (CS.out.vEgo > 0.0):
           wind_learn_speed = 100.0 if self.CP.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
@@ -324,11 +366,11 @@ class BoschLongitudinal:
             self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * wind_adjust, 0.1, 3.0))
           else:
             self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor / wind_adjust, 0.1, 3.0))
-        if gas_pedal_force <= 0.0:
+        if learn_force <= 0.0:
           self.bosch_wind_factor = max(self.bosch_wind_factor, self.bosch_wind_factor_before_brake)
         else:
           self.bosch_wind_factor_before_brake = self.bosch_wind_factor
-        if gas_pedal_force >= self.params.BOSCH_ACCEL_MAX:
+        if learn_force >= self.params.BOSCH_ACCEL_MAX:
           self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
           self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)
         else:
@@ -352,7 +394,10 @@ class BoschLongitudinal:
       # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
       self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)
     stopping = actuators.longControlState == LongCtrlState.stopping
+    was_braking = self.bosch_braking
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, brakes_allowed)
+    if self.creep_ff_enabled and self.brake_edge is not None:
+      self._limit_creep_ff_edge(gas_pedal_force - self.creep_ff, target, stopping, was_braking)
     self.bosch_last_gas = self.gas
     if self.coast_enabled:
       # the declutch learner sees the force the gas actually asks for (after the ramps), not the mode's target
@@ -363,6 +408,26 @@ class BoschLongitudinal:
       self.coast.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None), self.coast_active,
                                    road_load=wind_brake_mps2 * self.bosch_wind_factor)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def _limit_creep_ff_edge(self, plain_force, target, stopping, was_braking):
+    """Creep feedforward cars only: a brake request the feedforward alone started ends on the first frame the plan asks
+    for >= 0, with no release gas ramp, instead of holding the gas off for the rest of BOSCH_A_BRAKE_MIN_HOLD_S. Once the plain force would have
+    requested the brake too, the hold restarts from there, so it is never shorter than without the feedforward."""
+    if not self.bosch_braking or stopping:
+      self.creep_ff_edge = False
+      return
+    if plain_force < BOSCH_A_BRAKE_FORCE_ON:
+      if self.creep_ff_edge:
+        self.brake_edge.hold_s = 0.0
+      self.creep_ff_edge = False
+    elif not was_braking:
+      self.creep_ff_edge = True
+    if self.creep_ff_edge and target >= 0.0:
+      # no BOSCH_A_RELEASE_GAS_RAMP_S ramp either: without the feedforward this request never existed, so the gas is
+      # what it would have been (a 1.0 s ramp from BOSCH_A_RELEASE_GAS_START measured ~0.9 s late on a +0.13 pull-away)
+      self.brake_edge.release()
+      self.bosch_braking = False
+      self.creep_ff_edge = False
 
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators

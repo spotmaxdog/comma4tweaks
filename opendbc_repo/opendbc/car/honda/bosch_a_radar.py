@@ -102,13 +102,52 @@ BOSCH_A_RANGE_SCALE_M = 1.0 / 16.0
 BOSCH_A_RANGE_OFFSET_CIVIC_M = -346.0 / 128.0  # -2.703125 m
 BOSCH_A_RANGE_OFFSET_CRV_M = -341.0 / 128.0    # -2.6640625 m
 BOSCH_A_RANGE_OFFSET_M = BOSCH_A_RANGE_OFFSET_CIVIC_M
+# Accord (10th gen): explicit entry, deliberately EQUAL to the Civic value for now (no behavior change).
+# The old function silently gave every non-CR-V car the Civic offset, so the Accord never had its own calibration.
+# RCA range-calibration (4 stop approaches, 174 samples): with -346/128 the Accord dRel reads the lead
+# +1.37 m long at 2.5-4 m true gap (n=71) and +1.29 m at 4-6 m (n=103); route 7 owner-anchored fit
+# err = +1.26 + 0.018*d (m), so it is mostly an offset, and the road fit suggests about -3.7..-3.9 m. The
+# ROM candidate (cfg 5796 = Accord wheelbase, n0 = 362 -> -2.828 m) explains only 0.125 m of that, and the
+# anchors are eyeballed (+-0.4 m), so the owner picks the corrected value after a tape check.
+BOSCH_A_RANGE_OFFSET_ACCORD_M = BOSCH_A_RANGE_OFFSET_CIVIC_M
+
+# Explicit per-fingerprint offset table. Every car in VERIFIED_BOSCH_A_CARS must have an entry (enforced by
+# tests/test_bosch_a_decoder.py) so a newly wired car cannot silently inherit another car's calibration.
+# Entries marked "Civic value, no ROM read" keep the value they have always had through the old fallback;
+# only Civic (cfg 5530) and CR-V (cfg 5448) are ROM-sourced.
+BOSCH_A_RANGE_OFFSETS_M: dict[str, float] = {
+  CAR.HONDA_CIVIC_BOSCH: BOSCH_A_RANGE_OFFSET_CIVIC_M,
+  CAR.HONDA_CIVIC_BOSCH_DIESEL: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.HONDA_CRV_5G: BOSCH_A_RANGE_OFFSET_CRV_M,
+  CAR.HONDA_CRV_HYBRID: BOSCH_A_RANGE_OFFSET_CRV_M,
+  CAR.HONDA_ACCORD: BOSCH_A_RANGE_OFFSET_ACCORD_M,
+  CAR.HONDA_INSIGHT: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.HONDA_E: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.HONDA_E_ADVANCE: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.HONDA_NBOX_2G: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.HONDA_ODYSSEY_5G_MMR: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.ACURA_MDX_4G: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.ACURA_RDX_3G: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.ACURA_RDX_3G_MMR: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+  CAR.ACURA_TLX_2G: BOSCH_A_RANGE_OFFSET_CIVIC_M,  # Civic value, no ROM read
+}
+
+_bosch_a_range_offset_warned: set[str] = set()
 
 
 def bosch_a_range_offset_m(car_fingerprint: str = "") -> float:
-  """Firmware ROM-default range offset for the car: CR-V -341/128, everything else (Civic) -346/128."""
-  from opendbc.car.honda.values import CAR
-  if car_fingerprint in (CAR.HONDA_CRV_5G, CAR.HONDA_CRV_HYBRID):
-    return BOSCH_A_RANGE_OFFSET_CRV_M
+  """Firmware ROM-default range offset from BOSCH_A_RANGE_OFFSETS_M.
+
+  Unknown fingerprints keep the old Civic -346/128 fallback (backward compatible) but log a one-time warning.
+  An empty fingerprint (the legacy no-argument call) returns the Civic value without warning.
+  """
+  offset = BOSCH_A_RANGE_OFFSETS_M.get(car_fingerprint)
+  if offset is not None:
+    return offset
+  if car_fingerprint and car_fingerprint not in _bosch_a_range_offset_warned:
+    _bosch_a_range_offset_warned.add(car_fingerprint)
+    from opendbc.car.carlog import carlog
+    carlog.warning(f"Bosch-A range offset: no entry for {car_fingerprint}, using Civic {BOSCH_A_RANGE_OFFSET_CIVIC_M} m")
   return BOSCH_A_RANGE_OFFSET_CIVIC_M
 
 

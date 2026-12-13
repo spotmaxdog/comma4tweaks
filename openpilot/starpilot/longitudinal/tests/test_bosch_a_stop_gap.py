@@ -123,5 +123,210 @@ class TestGapGrowthRelease(unittest.TestCase):
     self.assertTrue(gap.holding)
 
 
+ACCORD = SimpleNamespace(brand="honda", carFingerprint="HONDA_ACCORD", openpilotLongitudinalControl=True,
+                         radarUnavailable=False, flags=4 | 2048)  # BOSCH | HYBRID
+ACCORD_NO_RADAR = SimpleNamespace(brand="honda", carFingerprint="HONDA_ACCORD", openpilotLongitudinalControl=True,
+                                  radarUnavailable=True, flags=4 | 2048)
+CIVIC = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", openpilotLongitudinalControl=True,
+                        radarUnavailable=False, flags=4)
+TOYOTA = SimpleNamespace(brand="toyota", carFingerprint="TOYOTA_RAV4", openpilotLongitudinalControl=True,
+                         radarUnavailable=False, flags=0)
+TICKS_PER_S = round(1.0 / sg.DT_MDL)
+
+
+def vision(d, v, prob=0.9):
+  return SimpleNamespace(present=True, radar=False, dRel=d, vLead=v, modelProb=prob)
+
+
+def route7_event1(gap):
+  """Route 7 seg 10, 645.9-648.9: radar lead to 646.21 (4.30 m), then vision only to the stop (d 2.96 -> 1.85).
+  Returns the (target, should_stop) outputs from the stop on; the model's shouldStop flickers off at 648.96."""
+  for _ in range(6):
+    step(gap, lead(4.3, 0.0), -0.3, False, 0.45)
+  n = round(2.37 * TICKS_PER_S)
+  for i in range(n):  # 646.21 -> 648.58: crawl at 0.45 m/s on vision only
+    d = 2.96 - (2.96 - 1.85) * i / n
+    step(gap, vision(d, 0.0), -0.2, False, 0.45)
+  outs = [step(gap, vision(1.85, 0.0), -0.3, True, 0.29)]  # 648.58: v under 0.3
+  for target in (0.02, 0.1, 0.2):  # 648.78-648.96: the lead MPC ramps toward gas, stop flag off
+    outs.append(step(gap, vision(1.8, 0.05), target, False, 0.1))
+  for _ in range(40):
+    outs.append(step(gap, vision(1.8, 0.1), 0.2, False, 0.0, standstill=True))
+  return outs
+
+
+class TestVisionHold(unittest.TestCase):
+  def test_gates(self):
+    self.assertTrue(sg.vision_hold_supported(ACCORD))
+    self.assertTrue(sg.BoschAStopGap(ACCORD).vision_enabled)
+    for cp in (CIVIC, BOSCH_A, NO_RADAR, ACCORD_NO_RADAR, TOYOTA, None):
+      self.assertFalse(sg.BoschAStopGap(cp).vision_enabled)
+
+  def test_route7_event1_holds_after_radar_dropout(self):
+    gap = sg.BoschAStopGap(ACCORD)
+    for out, stop in route7_event1(gap):
+      self.assertTrue(stop)
+      self.assertLessEqual(out, sg.NO_GAS_ACCEL)
+    self.assertTrue(gap.holding)
+
+  def test_route7_event2_holds(self):
+    # 744.41 radar=False (vision d 3.96); 745.07 v under 0.3 at vision d 3.03, 0.66 s later
+    gap = sg.BoschAStopGap(ACCORD)
+    step(gap, lead(4.17, 0.0), -0.4, False, 0.5)
+    for _ in range(round(0.66 * TICKS_PER_S)):
+      step(gap, vision(3.5, 0.0), -0.4, False, 0.45)
+    self.assertEqual(step(gap, vision(3.03, 0.0), -0.3, True, 0.25), (-0.3, True))
+    self.assertEqual(step(gap, vision(3.03, 0.0), 0.1, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_radar_hold_survives_radar_dropout(self):
+    gap = sg.BoschAStopGap(ACCORD)
+    step(gap, lead(4.3, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertTrue(gap.holding)
+    for _ in range(200):  # a long red light on vision only: the confirmation window gates the start only
+      self.assertEqual(step(gap, vision(3.1, 0.1), 0.2, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_other_cars_unchanged(self):
+    # the same incident sequence: on every other car the output equals the old code (= no stop gap after the dropout)
+    for cp in (CIVIC, BOSCH_A, ACCORD_NO_RADAR, TOYOTA):
+      gap = sg.BoschAStopGap(cp)
+      outs = route7_event1(gap)
+      self.assertEqual(outs[0], (-0.3, True))
+      self.assertEqual(outs[1:], [(0.02, False), (0.1, False), (0.2, False)] + [(0.2, False)] * 40)
+      self.assertFalse(gap.holding)
+
+  def test_no_phantom_hold_without_radar_confirmation(self):
+    gap = sg.BoschAStopGap(ACCORD)  # vision-only approach, radar never saw it
+    for _ in range(20):
+      self.assertEqual(step(gap, vision(3.0, 0.0), 0.1, False, 0.0, standstill=True), (0.1, False))
+    gap = sg.BoschAStopGap(ACCORD)  # radar lead under HOLD_D_M seen, but longer ago than VISION_CONFIRM_S
+    step(gap, lead(5.0, 0.0), -0.3, False, 1.0)
+    for _ in range(round(sg.VISION_CONFIRM_S * TICKS_PER_S) + 1):
+      step(gap, vision(3.0, 0.0), -0.3, False, 0.5)
+    self.assertEqual(step(gap, vision(3.0, 0.0), 0.1, False, 0.0, standstill=True), (0.1, False))
+    gap = sg.BoschAStopGap(ACCORD)  # radar lead only far away
+    step(gap, lead(sg.HOLD_D_M + 2.0, 0.0), -0.3, False, 1.0)
+    self.assertEqual(step(gap, vision(3.0, 0.0), 0.1, False, 0.0, standstill=True), (0.1, False))
+
+  def test_low_prob_far_or_moving_vision_lead_does_not_hold(self):
+    for vl in (vision(3.0, 0.0, prob=sg.VISION_MIN_PROB), vision(sg.HOLD_D_M + 0.1, 0.0), vision(3.0, sg.RELEASE_LEAD_V)):
+      gap = sg.BoschAStopGap(ACCORD)
+      step(gap, lead(4.3, 1.0), -0.3, False, 0.45)
+      self.assertEqual(step(gap, vl, 0.1, False, 0.0, standstill=True), (0.1, False))
+      self.assertFalse(gap.holding)
+
+  def test_vision_lead_lost_releases(self):
+    gap = sg.BoschAStopGap(ACCORD)
+    route7_event1(gap)
+    self.assertEqual(step(gap, NONE, 0.3, False, 0.0, standstill=True), (0.3, False))
+    self.assertEqual(step(gap, vision(1.8, 0.0, prob=0.3), 0.3, False, 0.0, standstill=True), (0.3, False))
+
+  def test_radar_return_mid_hold_rebases(self):
+    # vision reads about 1 m under radar: the radar coming back must not read as the gap opening, nor block its release
+    gap = sg.BoschAStopGap(ACCORD)
+    route7_event1(gap)
+    self.assertEqual(step(gap, lead(3.1, 0.35), 0.2, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    self.assertEqual(step(gap, lead(3.6, 0.4), 0.2, False, 0.0, standstill=True), (0.2, False))  # radar gap growth
+
+
+class TestVisionHoldRelease(unittest.TestCase):
+  """Pull-away latency: the vision hold never releases later than the radar hold on the same departing lead."""
+
+  def release_tick(self, gap, mk, seq):
+    for i, (d, v) in enumerate(seq):
+      _, stop = step(gap, mk(d, v), 0.5, False, 0.0, standstill=True)
+      if not stop:
+        return i
+    return None
+
+  def held(self, cp, mk, d0):
+    gap = sg.BoschAStopGap(cp)
+    step(gap, lead(d0 + 1.2, 0.0), -0.3, False, 0.4)  # the radar saw it on the approach
+    step(gap, mk(d0, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertTrue(gap.holding)
+    return gap
+
+  def test_departure_releases_no_later_than_radar(self):
+    # lead accelerating off at 1 m/s^2 from 3.0 m, and the 7c 16:58.5 creep-off (under RELEASE_LEAD_V, gap opening)
+    launch = [(3.0 + 0.5 * (0.05 * i) ** 2, 1.0 * 0.05 * i) for i in range(40)]
+    creep = [(3.0 + 0.02 * i, 0.4) for i in range(40)]
+    for seq in (launch, creep):
+      radar_t = self.release_tick(self.held(ACCORD, lead, 3.0), lead, seq)
+      vision_t = self.release_tick(self.held(ACCORD, vision, 3.0), vision, seq)
+      self.assertIsNotNone(radar_t)
+      self.assertIsNotNone(vision_t)
+      self.assertLessEqual(vision_t, radar_t)
+
+  def test_noisy_vision_vlead_does_not_release_late(self):
+    # vision vLead under-reads the departing lead by 0.1 and jitters: vLead >= 0.6 alone releases (no RELEASE_DV wait)
+    gap = self.held(ACCORD, vision, 2.5)
+    seq = [(2.5, 0.0), (2.5, 0.3), (2.52, 0.65), (2.55, 0.5), (2.6, 0.45), (2.7, 0.55)]
+    self.assertEqual(self.release_tick(gap, vision, seq), 2)
+    # after the release the jitter back under RELEASE_LEAD_V must not re-hold the launch
+    for d, v in seq[3:]:
+      self.assertEqual(step(gap, vision(d, v), 0.5, False, 0.0, standstill=True), (0.5, False))
+
+  def test_gap_growth_release_does_not_rehold_on_vision_noise(self):
+    gap = self.held(ACCORD, vision, 2.0)
+    self.assertEqual(step(gap, vision(2.45, 0.35), 0.5, False, 0.0, standstill=True), (0.5, False))
+    # vision dRel snaps back (0.3-0.55 m of crawl noise on route 7 seg 10) with the lead still slow
+    for d, v in ((2.1, 0.35), (2.0, 0.2), (2.3, 0.4)):
+      self.assertEqual(step(gap, vision(d, v), 0.5, False, 0.0, standstill=True), (0.5, False))
+
+  def test_radar_release_then_radar_dropout_does_not_rehold(self):
+    # the Bosch-A radar drops a launching lead at about 3 m; the vision vLead lags under RELEASE_LEAD_V at launch
+    gap = sg.BoschAStopGap(ACCORD)  # pulling_away release
+    step(gap, lead(3.5, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertTrue(gap.holding)
+    self.assertEqual(step(gap, lead(3.6, 0.7), 0.5, False, 0.0, standstill=True), (0.5, False))
+    for i in range(10):
+      self.assertEqual(step(gap, vision(3.65 + 0.02 * i, 0.4), 0.5, False, 0.0, standstill=True), (0.5, False))
+    gap = sg.BoschAStopGap(ACCORD)  # gap-growth release
+    step(gap, lead(3.5, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(3.95, 0.35), 0.5, False, 0.0, standstill=True), (0.5, False))
+    for i in range(10):
+      self.assertEqual(step(gap, vision(3.0 + 0.02 * i, 0.2), 0.5, False, 0.0, standstill=True), (0.5, False))
+    self.assertFalse(gap.holding)
+
+  def test_radar_last_seen_departing_does_not_confirm(self):
+    gap = sg.BoschAStopGap(ACCORD)  # creeping at 0.2 behind a lead pulling off at 0.9 when the radar drops it
+    step(gap, lead(3.4, 0.9), 0.3, False, 0.2)
+    self.assertEqual(step(gap, vision(3.3, 0.3), 0.3, False, 0.0, standstill=True), (0.3, False))
+    self.assertFalse(gap.holding)
+
+  def test_far_stationary_radar_lead_two_does_not_carry_a_vision_hold(self):
+    gap = sg.BoschAStopGap(ACCORD)
+    route7_event1(gap)
+    # red light: the near vision lead stays put, a parked car 30 m out on radar: still held
+    for _ in range(10):
+      self.assertEqual(step(gap, vision(1.8, 0.1), 0.2, False, 0.0, standstill=True, l2=lead(30.0, 0.0)),
+                       (sg.NO_GAS_ACCEL, True))
+    # green: the near lead departs at 0.8 m/s, released on the first tick
+    for i in range(10):
+      self.assertEqual(step(gap, vision(1.8 + 0.5 * i, 0.8), 0.2, False, 0.0, standstill=True, l2=lead(30.0, 0.0)),
+                       (0.2, False))
+    # creep-off under RELEASE_LEAD_V: released by gap growth on the vision baseline, not held on the far object
+    gap = sg.BoschAStopGap(ACCORD)
+    route7_event1(gap)
+    outs = [step(gap, vision(1.8 + 0.25 * i, 0.4), 0.2, False, 0.0, standstill=True, l2=lead(30.0, 0.0))
+            for i in range(10)]
+    self.assertEqual(outs[2:], [(0.2, False)] * 8)  # 0.5 m open by the 3rd tick (0.1 s)
+
+  def test_nearer_other_radar_object_drops_the_vision_hold(self):
+    gap = sg.BoschAStopGap(ACCORD)
+    route7_event1(gap)
+    # a radar object 5.5 m out (3.7 m past the vision lead) departing at 0.8: not the held lead, the hold drops and the
+    # radar logic runs as before (no hold on a departing lead)
+    self.assertEqual(step(gap, vision(2.3, 0.8), 0.2, False, 0.0, standstill=True, l2=lead(5.5, 0.8)), (0.2, False))
+    self.assertFalse(gap.holding)
+
+  def test_other_cars_unchanged_with_far_radar_lead_two(self):
+    for cp in (CIVIC, BOSCH_A, ACCORD_NO_RADAR, TOYOTA):
+      gap = sg.BoschAStopGap(cp)
+      route7_event1(gap)
+      for i in range(10):
+        self.assertEqual(step(gap, vision(1.8 + 0.5 * i, 0.8), 0.2, False, 0.0, standstill=True,
+                              l2=lead(30.0, 0.0)), (0.2, False))
+
+
 if __name__ == "__main__":
   unittest.main()

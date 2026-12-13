@@ -228,6 +228,46 @@ LEAD_STAB_STOP_MIN_FRAMES = 10
 LEAD_STAB_STOP_WINDOW_S = 1.0
 LEAD_STAB_STOP_MARGIN_M = 1.0
 STOP_BOUND_CAMERA_OFFSET_M = 1.52  # camstop median published-minus-vision-x offset on vision-sourced low-speed frames (== RADAR_TO_CAMERA)
+# Accord approach stop bound (P2e, 2026-12-13; level: log replay of the stoplight incident, not road tested). HONDA_ACCORD on the Bosch-A
+# harness only (BoschALeadPolicy is only built for Bosch-A cars; the fingerprint gate is in BoschALeadPolicy.__init__); every other car
+# runs the rule R2 code above unchanged. Route 00000007--9df3627544 event 1 (641-646.6 s, crawl at ~0.45 m/s to ~3 ft until the
+# driver braked): the Accord decoder dRel reads +1.26 + 0.018*d m long (Civic offset; range-calibration RCA, 174 samples over 4 stop
+# approaches), and the planner got that raw range on the whole approach: 6.92 m at 642.81 against an odometry gap of 5.8-6.3 m, so
+# the true gap passed the 6.0 m STOP_DISTANCE at ~642.8 while it read 6.9-7.0. R2 first engaged at 644.61 (vEgo 0.84): vEgo < 1.0
+# held from 644.11, but its raw 1 s vision-x spread was 1.37 / 1.06 / 0.91 m at 644.11 / 644.41 / 644.61 because the car itself
+# was still closing at ~1 m/s. The Accord adds, on top of R2, a post-step on R2's published lead: it publishes min(R2's dRel, the
+# bounds below) and writes nothing back into the blend / dwell state, so R2 runs on the exact inputs it gets on every other car
+# and the result is never farther than R2's, by construction. (A first version wrote the bounded range back into the blend
+# state; R2's margin test is not monotonic - a pre-bound dRel 0.95 m over vision passes through, 1.05 m is cut to vision - so a
+# slightly lowered input made it publish ~1 m farther, and it also turned a > LEAD_STAB_DWELL_NEARER_M switch into a 2-cycle hold.)
+#   ACCORD_STOP_V_EGO / ACCORD_STOP_MAX_D: the bound also runs on the approach, vEgo < 3.0 m/s with the pre-bound dRel < 12 m
+#     (event 1 crossed 3.0 m/s at ~642.0 with dRel ~8 m; 11.17 m at 641.21 with vEgo 3.7).
+#   Stability: vision x minus the integrated published lead vRel (x - sum(vRel*dt), constant for any lead speed when vision and radar
+#     agree on the closing rate) must spread < ACCORD_STOP_STABLE_M over ACCORD_STOP_WINDOW_S with >= ACCORD_STOP_MIN_FRAMES samples.
+#     Replay of route 7 event 1, 641.0-646.5 s, 0.5 s window: raw spread 1.07-1.91 m on the approach, compensated 0.09-0.47 m, so
+#     with the R2 1.0 m margin the bound engages at 643.16 (vEgo 1.6, excess 1.17 m) instead of 644.61. A vision range snap of
+#     >= 0.6 m in 0.5 s (the 10:50 vision-only snap was 1.1 m in ~1 s) still fails it.
+#   ACCORD_STOP_HOLD_MARGIN_M: hysteresis. Engage when dRel - bound > LEAD_STAB_STOP_MARGIN_M (unchanged 1.0); once engaged stay
+#     engaged while dRel - bound > 0.2. Event 1 (radar-dropout RCA): the hard 1.0 m margin toggled, publishing 3.73 -> 4.65 m at
+#     644.85 (excess 0.94) and 2.90 -> 3.84 m at 646.30 (excess 0.988) with vision at 2.85.
+#   ACCORD_STOP_DEPART_VREL: none of the above applies once the lead's published vRel > 0.3 m/s (lead departing), and it stays
+#     off (latched) until the lead closes again at vRel < -0.3, so ego and lead pulling away together (vRel back near 0 at
+#     vEgo 1-3 m/s) are never bounded either; then only R2 runs, so a pull-away is never bounded longer than before. Every
+#     approach cycle in event 1 had vRel <= -0.36, so a real approach re-arms it.
+#   Scan of routes 5 and 7 with these gates (cycles at 1.0 <= vEgo < 3.0, the part R2 never covered): 5 episodes (route 7 571.1,
+#     605.4, 643.2, 739.7-741.6 = event 2; route 5 294.5), cuts 1.0-1.71 m (median 1.03-1.60), all the size of the +1.26 m offset;
+#     no cut beyond 1.71 m, i.e. no case of vision reading the lead nearer than the radar error explains.
+#   Handoff cap (in the zone, not departing, while the source-change blend runs): track 43 vanished at 646.2 and the blend started
+#     from the unbounded 4.26 m, publishing 2.90 -> 3.84 m. After a handoff from a cycle that was published below its pre-bound
+#     range, the published dRel is capped at max(blend target, last published); after a handoff away from a radar track that no
+#     longer exists, at the blend target itself (the nearer new source is published at once). Both caps are min()ed onto R2.
+ACCORD_STOP_V_EGO = 3.0
+ACCORD_STOP_MAX_D = 12.0
+ACCORD_STOP_WINDOW_S = 0.5
+ACCORD_STOP_MIN_FRAMES = 8
+ACCORD_STOP_STABLE_M = 0.6
+ACCORD_STOP_HOLD_MARGIN_M = 0.2
+ACCORD_STOP_DEPART_VREL = 0.3
 XCP_BRIDGE_VISION_ABS_M = 6.0
 XCP_BRIDGE_VISION_FRAC = 0.15
 
@@ -674,8 +714,9 @@ def _fresh_blend_state() -> dict[str, Any]:
 class XcpRangeAuthority:
   """XCP_RANGE_* above: bridge a lead over camera-list dropouts from XCP (vision-corroborated) and blend dRel across source changes.
   Per lead index; call `apply` once per radard cycle on the final published leads, only with the XCP assist on."""
-  def __init__(self, dt: float = DT_MDL):
+  def __init__(self, dt: float = DT_MDL, *, accord_stop: bool = False):
     self.dt = dt
+    self.accord_stop = bool(accord_stop)                       # ACCORD_STOP_* (HONDA_ACCORD on the Bosch-A harness only)
     self.mem: list[dict[str, Any] | None] = [None, None]     # last XCP-backed camera-list lead: slot key, id, y, KF state
     self.bridge: list[dict[str, Any] | None] = [None, None]  # the running bridge: KF + last kin signature
     self.active = [False, False]                              # for replay/debug: this cycle's lead is a bridged XCP lead
@@ -693,6 +734,13 @@ class XcpRangeAuthority:
     self._t = 0.0
     self.stop_bound = [False, False]                           # for replay/debug: the stop bound reduced dRel this cycle
     self.dwell_hold = [False, False]                           # for replay/debug: this cycle's lead is held by the dwell
+    self.comp_hist: deque[tuple[float, float]] = deque()       # ACCORD_STOP_*: (t, vision x - integrated lead vRel) for lead 0
+    self._comp_s = 0.0
+    self.stop_latched = False                                  # ACCORD_STOP_HOLD_MARGIN_M hysteresis state (lead 0)
+    self.acc_departed = False                                  # ACCORD_STOP_DEPART_VREL latch (lead 0)
+    self._acc_target: float | None = None                      # ACCORD_STOP_* handoff cap: this cycle's pre-blend target range
+    self._acc_tracks: dict[int, Track] = {}
+    self._accord_reset()
 
   def _end(self, index: int, why: str) -> None:
     if self.bridge[index] is not None:
@@ -823,6 +871,7 @@ class XcpRangeAuthority:
     d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
     self.guard[index] = d_g is not None
     self.src[index] = src
+    self._acc_target = d_x  # ACCORD_STOP_* handoff cap: this cycle's (pre-blend) target range; read only on the Accord path
     d_ref = self._step(ref, src, d_x)  # what the authority publishes without the guard
     d = self._step(pub, src + '+guard' if d_g is not None else src, d_x if d_g is None else d_g)
     d = min(d, d_ref)  # a bound: never farther than the authority alone
@@ -834,6 +883,14 @@ class XcpRangeAuthority:
     return self._stop_bound(index, lead, model_leads)
 
   def _stop_bound(self, index: int, lead: dict[str, Any], model_leads) -> dict[str, Any]:
+    """Rule R2 for every car; on the Accord (ACCORD_STOP_*) a further min-only bound applied to R2's output. Nothing the Accord
+    step computes is written back into the blend / dwell state, so R2 sees exactly the inputs it sees without it."""
+    out = self._stop_bound_r2(index, lead, model_leads)
+    if self.accord_stop and LEAD_STAB_STOP_BOUND and model_leads is not None and index == 0:
+      out = self._stop_bound_accord(lead, out, model_leads[0])
+    return out
+
+  def _stop_bound_r2(self, index: int, lead: dict[str, Any], model_leads) -> dict[str, Any]:
     """LEAD_STAB_STOP_BOUND (rule R2): min-only dRel bound from a stable, high-probability vision lead while stopped."""
     if not LEAD_STAB_STOP_BOUND or model_leads is None or index != 0:
       return lead
@@ -853,6 +910,76 @@ class XcpRangeAuthority:
       self.stop_bound[index] = True
     return lead
 
+  def _accord_near(self, lead: dict[str, Any]) -> bool:
+    """ACCORD_STOP_* zone: R2's speed band, or the approach (vEgo < 3.0, dRel < 12 m); never while the lead is departing."""
+    d = float(lead['dRel'])
+    if not math.isfinite(d) or self.acc_departed or float(lead.get('vRel', 0.0)) > ACCORD_STOP_DEPART_VREL:
+      return False
+    return self._v_ego < LEAD_STAB_STOP_V_EGO or (self._v_ego < ACCORD_STOP_V_EGO and d < ACCORD_STOP_MAX_D)
+
+  def _accord_vision_ok(self, lead: dict[str, Any], m) -> bool:
+    """ACCORD_STOP_*: vision lead confident, in line and motion-compensated stable."""
+    vx = float(m.x[0])
+    if not (math.isfinite(vx) and float(m.prob) >= LEAD_STAB_STOP_PROB and abs(-float(m.y[0]) - float(lead['yRel'])) < LEAD_STAB_STOP_DY_M):
+      return False
+    xs = [x for _, x in self.comp_hist]
+    return len(xs) >= ACCORD_STOP_MIN_FRAMES and all(math.isfinite(x) for x in xs) and max(xs) - min(xs) < ACCORD_STOP_STABLE_M
+
+  def _stop_bound_accord(self, pre: dict[str, Any], out: dict[str, Any], m) -> dict[str, Any]:
+    """ACCORD_STOP_* on lead 0: `pre` is the lead R2 saw, `out` what R2 publishes. Returns min(R2, approach bound, handoff cap)."""
+    v_rel, d_pre = float(pre.get('vRel', 0.0)), float(pre['dRel'])
+    if v_rel > ACCORD_STOP_DEPART_VREL:
+      self.acc_departed = True
+    elif v_rel < -ACCORD_STOP_DEPART_VREL:
+      self.acc_departed = False
+    near = self._accord_near(pre)
+    vx = float(m.x[0])
+    bound = vx - STOP_BOUND_CAMERA_OFFSET_M
+    zone = near and self._accord_vision_ok(pre, m)
+    excess = d_pre - bound if zone else -math.inf
+    engage = zone and (excess > LEAD_STAB_STOP_MARGIN_M or (self.stop_latched and excess > ACCORD_STOP_HOLD_MARGIN_M))
+    self.stop_latched = zone and (engage or self.stop_bound[0])  # R2 engaged counts as engaged for the hold margin
+    d_out = float(out['dRel'])
+    d = min(d_out, bound) if engage else d_out
+    # Handoff cap: on a source change, a blend that would climb back above what was published (the 646.2 s 4.26 m start) is held
+    # at max(target, last published); leaving a radar track that no longer exists, the nearer target is published at once.
+    target = self._acc_target
+    blending = self.pub[0]['n'] < XCP_RANGE_BLEND_FRAMES or self.ref[0]['n'] < XCP_RANGE_BLEND_FRAMES
+    if not (near and blending and not self.dwell_hold[0] and target is not None and math.isfinite(target)):
+      self._acc_cap = None
+    elif self.src[0] != self._acc_prev_src and self._acc_prev_src != 'none':
+      dead = self._acc_prev_tid >= 0 and self._acc_prev_tid not in self._acc_tracks
+      self._acc_cap = 'dead' if dead else ('pub' if self._acc_prev_bounded else None)
+    if self._acc_cap is not None:
+      d = min(d, target if self._acc_cap == 'dead' else max(target, self._acc_prev_d))
+    self._acc_prev_src = self.src[0]
+    self._acc_prev_tid = int(pre.get('radarTrackId', -1)) if pre.get('radar', False) else -1
+    self._acc_prev_bounded = d < d_pre - 1e-6
+    self._acc_prev_d = d
+    if d < d_out:
+      out = dict(out)
+      out['dRel'] = d
+      self.stop_bound[0] = True
+    return out
+
+  def _accord_reset(self) -> None:
+    self.stop_latched = self.acc_departed = self._acc_prev_bounded = False
+    self._acc_prev_src, self._acc_prev_tid, self._acc_prev_d, self._acc_cap = 'none', -1, math.inf, None
+
+  def _accord_comp_update(self, lead0: dict[str, Any], model_leads) -> None:
+    """ACCORD_STOP_* stability history: vision x minus the integrated lead vRel; reset while there is no lead."""
+    v_rel = float(lead0.get('vRel', math.nan)) if lead0.get('present', False) else math.nan
+    if model_leads is None or not math.isfinite(v_rel):
+      self.comp_hist.clear()
+      self._comp_s = 0.0
+      self._accord_reset()
+      return
+    self._comp_s += v_rel * self.dt
+    h = self.comp_hist
+    h.append((self._t, float(model_leads[0].x[0]) - self._comp_s))
+    while h and self._t - h[0][0] > ACCORD_STOP_WINDOW_S + 1e-6:
+      h.popleft()
+
   def apply(self, output: list[dict[str, Any]], tracks: dict[int, Track], snapshot, v_ego: float, model_leads=None,
             model_v_ego: float | None = None) -> list[dict[str, Any]]:
     self._v_ego = float(v_ego)
@@ -862,7 +989,31 @@ class XcpRangeAuthority:
       h.append((self._t, float(model_leads[0].x[0])))
       while h and self._t - h[0][0] > LEAD_STAB_STOP_WINDOW_S:
         h.popleft()
+    if self.accord_stop and LEAD_STAB_STOP_BOUND and output:
+      self._acc_tracks = tracks
+      self._acc_target = None
+      self._accord_comp_update(output[0], model_leads)
     return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego) for index, lead in enumerate(output)]
+
+
+def accord_stop_car(car_fingerprint: str) -> bool:
+  """ACCORD_STOP_* gate: CAR.HONDA_ACCORD (10th gen) only; not HONDA_ACCORD_9G / HONDA_ACCORD_11G or any other Bosch-A car."""
+  from opendbc.car.honda.values import CAR
+  return bool(car_fingerprint) and car_fingerprint == CAR.HONDA_ACCORD
+
+
+def _car_fingerprint_from_params() -> str:
+  try:
+    from opendbc.car.structs import car
+    from openpilot.cereal import messaging
+    from openpilot.common.params import Params
+    cp_bytes = Params().get("CarParams")
+    if not cp_bytes:
+      return ""
+    cp = messaging.log_from_bytes(cp_bytes, car.CarParams)
+    return str(cp.carFingerprint) if cp.brand == "honda" else ""
+  except Exception:
+    return ""
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:
@@ -1086,7 +1237,7 @@ class BoschALeadPolicy:
       self._was_standstill = False
       self._standstill_had_lead = False
 
-  def __init__(self, *, xcp_assist: bool = False, xcp_path: Path | None = XCP_SHM_PATH):
+  def __init__(self, *, xcp_assist: bool = False, xcp_path: Path | None = XCP_SHM_PATH, car_fingerprint: str | None = None):
     self.starpilot_toggles = SimpleNamespace(lead_detection_probability=0.35)
     self.vision_state = SimpleNamespace(prev_aLeadK=0.0)
     self.prev_lead_track_ids = [-1, -1]
@@ -1110,7 +1261,10 @@ class BoschALeadPolicy:
     self._xcp_snapshot: dict[str, Any] | None = None
     self._replay_xcp_snapshot: dict[str, Any] | None = None
     self._xcp_snapshot_now: dict[str, Any] | None = None
-    self.xcp_range = XcpRangeAuthority()
+    # ACCORD_STOP_*: HONDA_ACCORD only. radard builds this policy only for Bosch-A harness cars, after CarParams is written; when the
+    # caller does not pass the fingerprint it is read from CarParams (unreadable -> '' -> every car's R2 path, unchanged).
+    fingerprint = _car_fingerprint_from_params() if car_fingerprint is None else str(car_fingerprint)
+    self.xcp_range = XcpRangeAuthority(accord_stop=accord_stop_car(fingerprint))
 
   def set_xcp_snapshot(self, snapshot: dict[str, Any] | None, *, mono_ns: int | None = None) -> None:
     """Inject an XCP snapshot (from rlog xcp_array_b_20hz or /dev/shm JSON) for offline replay/tests."""

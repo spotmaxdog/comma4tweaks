@@ -280,7 +280,8 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
       self.accel = 0.0
       self.brake_edge = BoschABrakeEdge(2 * DT_CTRL)
       self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL)
-      self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL)
+      # the Accord keeps the low-speed extra brake down to a crawl (bosch_low_speed_brake.V_HOLD_MIN)
+      self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL, hold_to_crawl=True)
 
     def update(self, accel, v_ego, a_ego, stopping, long_active, gas_pressed, brake_pressed):
       wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(v_ego)

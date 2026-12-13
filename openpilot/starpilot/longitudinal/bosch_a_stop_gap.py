@@ -20,6 +20,20 @@ So, on a Bosch-A Honda, with a radar lead:
      gap is closing. Applied across the whole 6 m on seg 15 it also cut the gas at 5-6 m while following at matched
      speed (15:26, 15:31, the lead 0.0-0.1 m/s slower), which would only make the crawl jerkier. NO_GAS_ACCEL is just under the Honda Bosch gas
      floor (CarControllerParams.BOSCH_GAS_LOOKUP_BP[0] = -0.2): above it the car sends gas, below it a brake request.
+  3. Vision-lead hold (Accord only: CAR.HONDA_ACCORD on the Bosch-A harness). Incident route 7 seg 10/12 (stoplight,
+     crawled at about 0.45 m/s to about 3 ft): the Bosch-A bank stops reporting a near in-lane object at about 3 m of
+     true gap (last sweeps rr 112 at 645.99 and rr 110 at 744.17), so leadOne went radar=False at 646.21 (vision d 2.96)
+     and 744.41 (vision d 3.96) and this shaper switched off before the stop. With the hold on the vision lead it would
+     have latched shouldStop from 648.58 (vision d 1.85) and 745.07 (d 3.03) and kept longcontrol out of the
+     stopping -> pid exits at 648.96 and 745.4. So the hold (not the crawl cap: it would have deepened the plan there by
+     at most 0.08) may start on a vision-only lead if a stationary (not departing) radar lead closer than HOLD_D_M was
+     seen within VISION_CONFIRM_S and no hold has released since. It releases on the vision vLead reaching
+     RELEASE_LEAD_V (no RELEASE_DV: vision vLead is noisy and the release must not wait on it), on the gap-growth
+     release, or when the vision lead is gone. Every radar release is kept, so a departing lead is never held longer
+     than the radar hold would hold it, and a stop with a radar lead runs exactly as before. A radar lead past HOLD_D_M
+     (or SAME_OBJECT_M beyond the vision lead) is another object and never carries a vision hold. Open-loop replay of
+     routes 3-7 (no confirmation window): extra holds only on route 5 seg 4 and the two route 7 events, no phantom
+     holds, both releases before the real launch.
 Both only ever add braking. dRel, vLead and the radar points are untouched (D-041/D-042). Static and log evidence only.
 """
 from openpilot.common.realtime import DT_MDL
@@ -42,12 +56,43 @@ NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # (vLead 0.29-0.32) opened 0.06 m. Replay only; nothing here is road-validated.
 RELEASE_GROWTH_M = 0.4
 RELEASE_GROWTH_LEAD_V = 0.3
+# Vision-lead hold (Accord only, see 3. above). radard's own vision-lead gate is lead_prob > 0.5, so a held vision lead
+# is exactly one radard still publishes. The radar lead must have been under HOLD_D_M within VISION_CONFIRM_S before a
+# vision hold may start (no phantom holds on a vision-only approach): radar=False came 2.37 s before the hold point in
+# event 1 (646.21 -> 648.58) and 0.66 s in event 2 (744.41 -> 745.07); the 1.0 s window first proposed misses event 1.
+# The window only gates the start; a started hold lasts while the vision lead does.
+# The confirmation is a stationary lead only: a radar sighting of a departing lead (pulling_away, or a gap-growth release
+# still open) and every hold release use it up, so the Bosch-A radar dropping a launching lead at about 3 m cannot hand
+# the launch to a vision hold (the lagging vision vLead is still under RELEASE_LEAD_V there).
+VISION_MIN_PROB = 0.5
+VISION_CONFIRM_S = 3.0
+# A radar lead this much farther than the vision lead is another object (radar reads 1.0-1.6 m long at close range and
+# vision 0.3-0.55 m noisy on the 7 seg 10 crawl, 2.15 m together): a vision hold does not move onto it.
+SAME_OBJECT_M = 3.0
 
 
 def closest_radar_lead(leads):
   radar = [lead for lead in leads if lead is not None and bool(getattr(lead, 'present', False)) and
            bool(getattr(lead, 'radar', False)) and float(lead.dRel) > 0.0]
   return min(radar, key=lambda lead: float(lead.dRel)) if radar else None
+
+
+def closest_vision_lead(leads):
+  """Stop-gap-only: the closest present vision-only lead radard still trusts (closest_radar_lead is shared)."""
+  vision = [lead for lead in leads if lead is not None and bool(getattr(lead, 'present', False)) and
+            not bool(getattr(lead, 'radar', False)) and float(lead.dRel) > 0.0 and
+            float(getattr(lead, 'modelProb', 0.0)) > VISION_MIN_PROB]
+  return min(vision, key=lambda lead: float(lead.dRel)) if vision else None
+
+
+def vision_hold_supported(CP) -> bool:
+  """The Bosch-A harness Accord (cruise_deadband's car gate without the Drive with Load switch). False when unreadable."""
+  try:
+    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
+    from opendbc.car.honda.values import CAR
+    return bool(vehicle_supported(CP) and CP.carFingerprint == CAR.HONDA_ACCORD and bosch_a_harness(CP))
+  except Exception:
+    return False
 
 
 def pulling_away(lead, v_ego: float) -> bool:
@@ -59,13 +104,21 @@ class BoschAStopGap:
   def __init__(self, CP, dt: float = DT_MDL):
     # honda_bosch_a_long.active_for's gate (radar on), via the exception-safe vehicle_supported
     self.enabled = vehicle_supported(CP) and not bool(getattr(CP, 'radarUnavailable', True))
+    self.vision_enabled = self.enabled and vision_hold_supported(CP)
     self.dt = dt
     self.hold_d = None  # closest dRel while holding; None while not holding (replay/debug)
     self.released_d = None  # hold minimum of a gap-growth release, latched while the gap stays open
+    self.hold_vision = False  # the hold_d / released_d baseline is a vision range (vision reads ~1 m under radar)
+    self.radar_age = VISION_CONFIRM_S + 1.0  # s since a stationary radar lead under HOLD_D_M (vision-hold confirmation)
 
   def reset(self):
     self.hold_d = None
     self.released_d = None
+    self.hold_vision = False
+
+  def consume(self):
+    # use up the vision-hold confirmation (VISION_CONFIRM_S): only a fresh stationary radar sighting restores it
+    self.radar_age = VISION_CONFIRM_S + 1.0
 
   def opened(self, lead, base_d) -> bool:
     return base_d is not None and float(lead.dRel) - base_d >= RELEASE_GROWTH_M and \
@@ -80,12 +133,29 @@ class BoschAStopGap:
     """Last shaper before the final clip. Returns (target, should_stop); both only move toward more braking."""
     if not self.enabled or reset_state:
       self.reset()
+      self.consume()
       return float(target), bool(should_stop)
     lead = closest_radar_lead((lead_one, lead_two))
+    vision = closest_vision_lead((lead_one, lead_two)) if self.vision_enabled else None
+    if vision is not None and float(vision.dRel) >= HOLD_D_M:
+      vision = None
+    # Accord only: the near object is vision-only and any radar lead is past HOLD_D_M (no hold and no crawl cap for it
+    # below), e.g. a stationary radar leadTwo 30 m out while the Bosch-A radar has dropped leadOne.
+    if vision is not None and (lead is None or float(lead.dRel) >= HOLD_D_M):
+      self.radar_age += self.dt
+      return self.vision_step(vision, target, should_stop, v_ego, standstill)
     if lead is None:
       self.reset()
+      self.radar_age += self.dt
       return float(target), bool(should_stop)
     d_rel = float(lead.dRel)
+    if self.hold_vision:
+      if vision is not None and d_rel - float(vision.dRel) > SAME_OBJECT_M:
+        # a nearer radar object that is not the held vision lead: drop the vision hold and run the radar logic as before
+        self.reset()
+        self.consume()
+      else:
+        self.rebase(d_rel, vision=False)
 
     if not self.opened(lead, self.released_d):
       self.released_d = None
@@ -99,6 +169,12 @@ class BoschAStopGap:
     elif (standstill or v_ego < STANDSTILL_V) and d_rel < HOLD_D_M and \
         float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None:
       self.hold_d = d_rel
+    if d_rel >= HOLD_D_M:
+      self.radar_age += self.dt
+    elif pulling_away(lead, v_ego) or self.released_d is not None:
+      self.consume()  # departing (or released): no vision hold may start from this sighting
+    else:
+      self.radar_age = 0.0
     if self.holding:
       return float(min(target, NO_GAS_ACCEL)), True
 
@@ -106,4 +182,39 @@ class BoschAStopGap:
                                  self.released_d is None) or
                                 (d_rel < CRAWL_D_M and float(lead.vLead) < v_ego - CLOSING_DV)):
       target = min(target, NO_GAS_ACCEL)
+    return float(target), bool(should_stop)
+
+  def rebase(self, d_rel: float, vision: bool):
+    # Radar <-> vision handoff: the two ranges differ by about 1 m here (radar reads 1.0-1.6 m long at close range), so a
+    # baseline from one must not be read against the other. Restart the hold minimum at the new source's range; a
+    # gap-growth release stays released while the gap keeps open from here.
+    self.hold_vision = vision
+    if self.hold_d is not None:
+      self.hold_d = d_rel
+    if self.released_d is not None:
+      self.released_d = d_rel - RELEASE_GROWTH_M
+
+  def vision_step(self, lead, target: float, should_stop: bool, v_ego: float, standstill: bool) -> tuple[float, bool]:
+    """The hold on a vision-only lead (Accord only). No crawl cap here; the hold only adds braking."""
+    d_rel = float(lead.dRel)
+    if not self.hold_vision:
+      self.rebase(d_rel, vision=True)
+    if not self.opened(lead, self.released_d):
+      self.released_d = None
+    if self.hold_d is not None:
+      if float(lead.vLead) >= RELEASE_LEAD_V or pulling_away(lead, v_ego):
+        self.reset()
+        # a released vision hold needs a fresh radar sighting to start again, so a noisy vision vLead or dRel on a
+        # departing lead (vision read 0.3-0.55 m long on the 7 seg 10 crawl) cannot re-hold the launch
+        self.consume()
+      elif self.opened(lead, self.hold_d):
+        self.released_d, self.hold_d = self.hold_d, None
+        self.consume()
+      else:
+        self.hold_d = min(self.hold_d, d_rel)
+    elif (standstill or v_ego < STANDSTILL_V) and float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None and \
+        self.radar_age <= VISION_CONFIRM_S:
+      self.hold_d = d_rel
+    if self.holding:
+      return float(min(target, NO_GAS_ACCEL)), True
     return float(target), bool(should_stop)

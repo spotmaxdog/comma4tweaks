@@ -30,13 +30,16 @@ from opendbc.car.honda.bosch_a_radar import (
   BOSCH_A_MAIN_IDS,
   BOSCH_A_NUM_SLOTS,
   BOSCH_A_RANGE_RATIO_INVALID,
+  BOSCH_A_RANGE_OFFSET_ACCORD_M,
   BOSCH_A_RANGE_OFFSET_M,
+  BOSCH_A_RANGE_OFFSETS_M,
   BOSCH_A_COAST_REVERSING_MARGIN_MPS,
   BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS,
   BOSCH_A_RANGE_SCALE_M,
   BOSCH_A_STALE_S,
   BOSCH_A_SWEEP_END_MSG,
   BOSCH_A_TRIGGER_MSG,
+  VERIFIED_BOSCH_A_CARS,
   _bosch_a_aux_id,
   _bosch_a_direct_vrel,
   _bosch_a_direct_vrel_interval,
@@ -716,6 +719,37 @@ class TestRangeOffsetFirmwareDefault:
     assert bosch_a_range_offset_m(CAR.HONDA_CRV_5G) == -2.6640625
     assert bosch_a_range_offset_m(CAR.HONDA_CRV_HYBRID) == -2.6640625
     assert bosch_a_range_offset_m() == -2.703125
+
+  def test_accord_has_explicit_entry_equal_to_civic_for_now(self):
+    # P2f: explicit Accord entry, value unchanged until the owner picks the tape-checked correction.
+    assert CAR.HONDA_ACCORD in BOSCH_A_RANGE_OFFSETS_M
+    assert BOSCH_A_RANGE_OFFSET_ACCORD_M == -2.703125
+    assert bosch_a_range_offset_m(CAR.HONDA_ACCORD) == -2.703125
+    assert bosch_a_range_offset_m(str(CAR.HONDA_ACCORD)) == -2.703125  # CP.carFingerprint is a plain str
+
+  def test_every_bosch_a_car_has_an_explicit_entry(self):
+    # A new Bosch-A car must not silently inherit the Civic calibration.
+    missing = sorted(str(c) for c in VERIFIED_BOSCH_A_CARS if c not in BOSCH_A_RANGE_OFFSETS_M)
+    assert not missing, f"no Bosch-A range offset entry for {missing}"
+    assert set(BOSCH_A_RANGE_OFFSETS_M) == set(VERIFIED_BOSCH_A_CARS)
+
+  def test_refactor_keeps_every_cars_previous_offset(self):
+    # Old behavior: CR-V pair -341/128, every other car -346/128. The table must be byte-identical to that.
+    for car in CAR:
+      expected = -341.0 / 128.0 if car in (CAR.HONDA_CRV_5G, CAR.HONDA_CRV_HYBRID) else -346.0 / 128.0
+      assert bosch_a_range_offset_m(car) == expected, car
+
+  def test_unknown_fingerprint_falls_back_to_civic_and_warns_once(self, monkeypatch):
+    from opendbc.car.carlog import carlog
+    calls = []
+    monkeypatch.setattr(carlog, "warning", lambda msg, *a, **k: calls.append(msg))
+    monkeypatch.setattr(radar_interface_module, "_bosch_a_range_offset_warned", set())
+    assert bosch_a_range_offset_m("HONDA_NOT_A_REAL_CAR") == -2.703125
+    assert bosch_a_range_offset_m("HONDA_NOT_A_REAL_CAR") == -2.703125
+    assert len(calls) == 1 and "HONDA_NOT_A_REAL_CAR" in calls[0]
+    assert bosch_a_range_offset_m(CAR.HONDA_ACCORD) == -2.703125
+    assert bosch_a_range_offset_m() == -2.703125
+    assert len(calls) == 1
 
   def test_interface_uses_the_cars_offset(self):
     assert make_radar_interface().range_offset_m == -2.703125

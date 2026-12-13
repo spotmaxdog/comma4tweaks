@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from openpilot.common.realtime import DT_CTRL
+from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from openpilot.starpilot.longitudinal.force_stop_braking import eligible as distance_braking_eligible
 from opendbc.car.structs import car
 from openpilot.starpilot.longitudinal.toyota_output_policy import COROLLA, ToyotaOutputPolicy, development_enabled, production_enabled
@@ -11,6 +12,45 @@ from opendbc.car.gm.longitudinal import GMPedalStartPolicy, volt_sng_resume_poli
 from opendbc.car.gm.bolt_mode import policy_for as bolt_mode_policy_for
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
+
+# Bosch-A Accord stop latch and creep floor (stopping state only; both only add braking).
+# Accord hybrid routes 3-7, stopped behind a stopped car (RCA stop-control P1c): shouldStop is v < 0.3 and the stopping
+# state exits the frame it drops, with no hysteresis. Route 7 event 1 went stopping at 648.85 (v 0.295) and back to pid at
+# 648.95 (v 0.329); event 2 did the same at 745.15-745.35 (v 0.286 -> 0.334). The car crawled on to ~3 ft until the driver
+# braked (649.53). When stopping did hold (event 2 from 746.85, route 5 from 296.59) Honda's 0.3 m/s^2/s ramp started from
+# the last pid output (event 1: -0.006) and took 1.2-1.35 s to stop the car (-0.55 -> -0.96).
+# 1. Latch: once stopping, stay stopping while the plan still brakes (aTarget < 0) below STOP_LATCH_V with no pedal.
+#    The first aTarget >= 0 releases as before. Launch check on the three engaged standstill launches in routes 5/7
+#    (r5 412.20 and 412.75, r7 832.54): the plan target was positive at or right after release; the worst case
+#    (r5 412.75, released at aTarget -0.125) is held ~0.11 s longer.
+STOP_LATCH_V = 0.6  # m/s, above the 0.42-0.47 m/s crawl of event 1 and the 0.33 m/s re-exits; the plan only asks to stop below 0.3
+# 2. Creep floor (hybrid): the two-motor hybrid decelerates ~0.5 m/s^2 less than ACCEL_COMMAND below 0.7 m/s (median aEgo
+#    minus command, BRAKE_REQUEST=1 rows of routes 3-7: +0.46..+0.59 at 0.15-0.7 m/s, the same +0.46 in stopping), so a
+#    stopping ramp that starts near 0 only holds the crawl. While still rolling the output is at most STOP_CREEP_FLOOR;
+#    at or below STOP_CREEP_FLOOR_V the existing ramp to stopAccel carries on from there.
+#    Note: event 2 747.06-747.49 held v 0.28-0.29 at -0.61..-0.73, so -0.6 cuts the ramp time rather than stopping on its own.
+STOP_CREEP_FLOOR = -0.6  # m/s^2, ~ the measured creep deficit
+STOP_CREEP_FLOOR_V = 0.05  # m/s, rolling; at a standstill only the ramp applies
+
+
+def bosch_a_accord(cp) -> bool:
+  """HONDA_ACCORD on the Bosch-A radar harness with openpilot longitudinal; False for any other car or an unreadable CP."""
+  try:
+    if cp.brand != "honda" or not cp.openpilotLongitudinalControl:
+      return False
+    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
+    from opendbc.car.honda.values import CAR
+    return bool(cp.carFingerprint == CAR.HONDA_ACCORD and bosch_a_harness(cp))
+  except Exception:
+    return False
+
+
+def bosch_a_accord_hybrid(cp) -> bool:
+  try:
+    from opendbc.car.honda.values import HondaFlags
+    return bool(bosch_a_accord(cp) and cp.flags & HondaFlags.HYBRID)
+  except Exception:
+    return False
 
 
 @dataclass(frozen=True)
@@ -43,6 +83,10 @@ class LongitudinalExtension:
     self.toyota_output = ToyotaOutputPolicy(CP) if toyota_production or development_enabled(CP) else None
     self.ioniq6_start = Ioniq6StartPolicy() if ioniq6_start_eligible(CP) else None
     self.force_stop_distance_braking = distance_braking_eligible(CP)
+    self.bosch_a_stop_latch = bosch_a_accord(CP)
+    self.bosch_a_creep_floor = bosch_a_accord_hybrid(CP)
+    self.creep_approach = CreepApproachGate()  # when the floor may apply (opendbc bosch_creep_approach.py)
+    self.creep_floor_allowed = False
     self.vehicle_target = getattr(self.vehicle_policy, "target", None)
     self.kp = self.vehicle_policy.kp if self.vehicle_policy is not None else 0.0
     self.ki = getattr(self.vehicle_policy, "ki", None)
@@ -99,13 +143,21 @@ class LongitudinalExtension:
         state != LongCtrlState.off and not should_stop and not CS.brakePressed and
         self.toyota_output.hold_stopped_lead(CS.vEgo, context.leads)):
       state = LongCtrlState.stopping
+    if self.bosch_a_creep_floor:
+      self.creep_floor_allowed = self.creep_approach.update(CS.vEgo, active)
+    if (self.bosch_a_stop_latch and active and previous_state == LongCtrlState.stopping and
+        state == LongCtrlState.pid and not CS.brakePressed and not getattr(CS, 'gasPressed', False) and
+        CS.vEgo < STOP_LATCH_V and a_target < 0.0):
+      state = LongCtrlState.stopping
     return state
 
   def stopping_output(self, output_accel, a_target, should_stop, CS):
     if self.stopping_policy is not None:
       output_accel = self.stopping_policy.stopping_output(output_accel, a_target, should_stop, CS)
     if hasattr(self.vehicle_policy, "stopping_output"):
-      return self.vehicle_policy.stopping_output(output_accel, a_target, should_stop, CS)
+      output_accel = self.vehicle_policy.stopping_output(output_accel, a_target, should_stop, CS)
+    if self.bosch_a_creep_floor and self.creep_floor_allowed and CS.vEgo > STOP_CREEP_FLOOR_V:
+      output_accel = min(output_accel, STOP_CREEP_FLOOR)
     return output_accel
 
   def starting_output(self, pid, a_target, accel_limits, context):
@@ -164,7 +216,8 @@ def create_extension(cp, startup_preferences=None):
   extension = LongitudinalExtension(cp, startup_preferences)
   if (extension.vehicle_policy is None and extension.toyota_output is None and extension.ioniq6_start is None and
       extension.bolt_mode is None and extension.stopping_policy is None and extension.stopping_decel_rate == 1.0 and
-      not extension.ignore_cruise_standstill and not extension.force_stop_distance_braking):
+      not extension.ignore_cruise_standstill and not extension.force_stop_distance_braking and
+      not extension.bosch_a_stop_latch):
     return None
   return extension
 

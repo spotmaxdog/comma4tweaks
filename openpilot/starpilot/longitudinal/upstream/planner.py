@@ -33,6 +33,61 @@ MIN_ALLOW_THROTTLE_SPEED = 2.5
 _A_TOTAL_MAX_V = [1.7, 3.2]
 _A_TOTAL_MAX_BP = [20., 40.]
 
+# ---- BOSCH-A MPC start speed floor (hybrid Accord on the Bosch-A harness only; not in upstream 521db4c8) ----
+# v_desired_filter (the MPC start speed) is fed vEgo through a 2 s filter and then integrated with the planner's own
+# output, so when the car does not follow a braking command it settles a*(rc+dt) = 0.19*2.05 = 0.39 m/s under vEgo.
+# The two-motor hybrid's creep does exactly that at a crawl: route 7 seg 10 t646.9-647.9 the start speed read 0.11-0.12
+# at vEgo 0.43-0.47 behind a stopped car 2.2-3.1 m away, so the lead MPC asked only -0.17..-0.20; at the
+# experimental-mode release (t648.55) the same collapsed speed (0.00 from t648.4, vEgo 0.33) handed back +0.02 and let
+# the car close to about 3 ft. Started at vEgo - START_FLOOR_MARGIN the open-loop replay asked -0.48..-0.54 there and
+# held -0.36 at t648.75 (base +0.02); the sim stop gap went 1.10 -> 1.98 m (event 2: 2.08 -> 2.51 m).
+# Only the MPC's start state is lifted; the filter itself keeps its stock state, so the moment the floor lets go the MPC
+# starts exactly where stock would. It lets go:
+# - at or below START_FLOOR_V_MIN: at standstill vEgo - margin goes negative (the RCA sim showed a floor there drives the
+#   start speed below 0), and at or above START_FLOOR_V_MAX, out of the crawl case;
+# - with no lead (the MPC's fake 50 m lead only ever asks for gas; a higher start speed would only trim it), or with the
+#   lead START_FLOOR_D_MAX or farther (the incident crawls were at 2.2-3.1 m and 4.4-4.5 m in event 2; at 5-6 m stock
+#   creeps up toward its stop distance and the floor would only hold that back);
+# - on a departing lead (vLead >= vEgo + START_FLOOR_RELEASE_DV and >= START_FLOOR_RELEASE_LEAD_V). A start speed held up
+#   at vEgo makes the MPC ask less gas than stock for the same departing lead (device sim, real MPC: the first positive
+#   aTarget came 0.2-1.75 s later than stock when the floor stayed on through the launch), so it must be off by then.
+#   With both releases the same sim (2.5-6 m, lead departing at 0.5-2 m/s^2) is at most 0.1 s later than stock, and the
+#   route 5 t295-330 stop and launch replays identically from t297.1 on.
+# With a stopped or closing lead it only lifts the start speed, so the lead MPC asks equal or more braking; the cruise
+# candidate reads vEgo directly and is unchanged.
+START_FLOOR_V_MIN = 0.05  # m/s
+START_FLOOR_V_MAX = 3.0  # m/s
+START_FLOOR_MARGIN = 0.05  # m/s under vEgo (keeps the filter's smoothing of vEgo noise; RCA variant A)
+# 0.1 m/s faster than us counts as departing; never below 0.3 so a stopped radar lead (the stopped Audi on route 46 read
+# up to 0.42, bosch_a_stop_gap RELEASE_LEAD_V) does not release the floor at the 0.43-0.47 incident crawl
+START_FLOOR_RELEASE_DV = 0.1  # m/s
+START_FLOOR_RELEASE_LEAD_V = 0.3  # m/s
+START_FLOOR_D_MAX = 4.5  # m, bosch_a_stop_gap CRAWL_CLOSE_D_M (no gas inside it unless the lead pulls away)
+
+
+def start_speed_floor_enabled(CP) -> bool:
+  """HONDA_ACCORD two-motor hybrid on the Bosch-A harness with openpilot longitudinal; False for anything unreadable."""
+  if CP is None:
+    return False
+  try:
+    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
+    from opendbc.car.honda.values import CAR, HondaFlags
+    return bool(CP.brand == "honda" and CP.carFingerprint == CAR.HONDA_ACCORD and CP.openpilotLongitudinalControl and
+                CP.flags & HondaFlags.HYBRID and bosch_a_harness(CP))
+  except Exception:
+    return False
+
+
+def floor_start_speed(v_start, v_ego, lead):
+  """The MPC start speed with the crawl floor max(v_start, vEgo - margin), or v_start unchanged where it lets go."""
+  if not (START_FLOOR_V_MIN < v_ego < START_FLOOR_V_MAX) or lead is None or not lead.present:
+    return v_start
+  if lead.dRel >= START_FLOOR_D_MAX or lead.vLead >= max(v_ego + START_FLOOR_RELEASE_DV, START_FLOOR_RELEASE_LEAD_V):
+    return v_start
+  return max(v_start, v_ego - START_FLOOR_MARGIN)
+# ---- end BOSCH-A ----
+
+
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
 
@@ -106,6 +161,7 @@ class LongitudinalPlanner:
     self.allow_throttle = True
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
+    self.start_speed_floor = start_speed_floor_enabled(CP)  # BOSCH-A crawl floor (floor_start_speed); False elsewhere
     self.a_cruise = init_a
     self.output_a_target = init_a
     self.output_should_stop = False
@@ -160,7 +216,10 @@ class LongitudinalPlanner:
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
-    self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
+    v_start = self.v_desired_filter.x
+    if self.start_speed_floor:  # BOSCH-A: hybrid creep vs the 2 s lag (floor_start_speed); the filter keeps its state
+      v_start = floor_start_speed(v_start, v_ego, sm['radarState'].leadOne)
+    self.mpc.set_cur_state(v_start, self.output_a_target)
     # ---- BOSCH-A HOOK 2/3: HumanFollowing lead paths and the HumanAcceleration MPC cap (StarPilot planner: the
     # mpc.update call). Empty (stock call) unless the car passes human_following.enabled_for. ----
     bosch_a_mpc = {}

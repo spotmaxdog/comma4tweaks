@@ -12,9 +12,13 @@ SERVICE = "longitudinalPlan"
 STALE_NS = 300_000_000  # 0.3 s: the planner runs at 20 Hz
 
 
-def subscribe(subscribed_services: list[str]) -> bool:
-  """Add longitudinalPlan to card's services when Drive with Load is on; returns whether it is on."""
+def subscribe(CP, subscribed_services: list[str]) -> bool:
+  """Add longitudinalPlan to card's services when Drive with Load is on; returns whether it is on. Only the Bosch-A
+  Accord ever qualifies: any other car returns False before the flag file is read and its services stay as they were."""
   from openpilot.starpilot.car.honda.longitudinal import read_drive_with_load
+  from openpilot.starpilot.longitudinal.cruise_deadband import accord_bosch_a
+  if not accord_bosch_a(CP):
+    return False
   on = read_drive_with_load()[0]
   if on and SERVICE not in subscribed_services:
     subscribed_services.append(SERVICE)

@@ -19,7 +19,6 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
-from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -33,70 +32,14 @@ MIN_ALLOW_THROTTLE_SPEED = 2.5
 _A_TOTAL_MAX_V = [1.7, 3.2]
 _A_TOTAL_MAX_BP = [20., 40.]
 
-# ---- BOSCH-A MPC start speed floor (hybrid Accord on the Bosch-A harness only; not in upstream 521db4c8) ----
-# v_desired_filter (the MPC start speed) is fed vEgo through a 2 s filter and then integrated with the planner's own
-# output, so when the car does not follow a braking command it settles a*(rc+dt) = 0.19*2.05 = 0.39 m/s under vEgo.
-# The two-motor hybrid's creep does exactly that at a crawl: route 7 seg 10 t646.9-647.9 the start speed read 0.11-0.12
-# at vEgo 0.43-0.47 behind a stopped car 2.2-3.1 m away, so the lead MPC asked only -0.17..-0.20; at the
-# experimental-mode release (t648.55) the same collapsed speed (0.00 from t648.4, vEgo 0.33) handed back +0.02 and let
-# the car close to about 3 ft. Started at vEgo - START_FLOOR_MARGIN the open-loop replay asked -0.48..-0.54 there and
-# held -0.36 at t648.75 (base +0.02); the sim stop gap went 1.10 -> 1.98 m (event 2: 2.08 -> 2.51 m).
-# Only the MPC's start state is lifted; the filter itself keeps its stock state, so the moment the floor lets go the MPC
-# starts exactly where stock would. It lets go:
-# - at or below START_FLOOR_V_MIN: at standstill vEgo - margin goes negative (the RCA sim showed a floor there drives the
-#   start speed below 0), and at or above START_FLOOR_V_MAX, out of the crawl case;
-# - with no lead (the MPC's fake 50 m lead only ever asks for gas; a higher start speed would only trim it), or with the
-#   lead START_FLOOR_D_MAX or farther (the incident crawls were at 2.2-3.1 m and 4.4-4.5 m in event 2; at 5-6 m stock
-#   creeps up toward its stop distance and the floor would only hold that back);
-# - on a departing lead (vLead >= vEgo + START_FLOOR_RELEASE_DV and >= START_FLOOR_RELEASE_LEAD_V). A start speed held up
-#   at vEgo makes the MPC ask less gas than stock for the same departing lead (device sim, real MPC: the first positive
-#   aTarget came 0.2-1.75 s later than stock when the floor stayed on through the launch), so it must be off by then.
-#   With both releases the same sim (2.5-6 m, lead departing at 0.5-2 m/s^2) is at most 0.1 s later than stock, and the
-#   route 5 t295-330 stop and launch replays identically from t297.1 on.
-# With a stopped or closing lead it only lifts the start speed, so the lead MPC asks equal or more braking; the cruise
-# candidate reads vEgo directly and is unchanged.
-START_FLOOR_V_MIN = 0.05  # m/s
-START_FLOOR_V_MAX = 3.0  # m/s
-START_FLOOR_MARGIN = 0.05  # m/s under vEgo (keeps the filter's smoothing of vEgo noise; RCA variant A)
-# 0.1 m/s faster than us counts as departing; never below 0.3 so a stopped radar lead (the stopped Audi on route 46 read
-# up to 0.42, bosch_a_stop_gap RELEASE_LEAD_V) does not release the floor at the 0.43-0.47 incident crawl
-START_FLOOR_RELEASE_DV = 0.1  # m/s
-START_FLOOR_RELEASE_LEAD_V = 0.3  # m/s
-START_FLOOR_D_MAX = 4.5  # m, bosch_a_stop_gap CRAWL_CLOSE_D_M (no gas inside it unless the lead pulls away)
-
-
-def start_speed_floor_enabled(CP) -> bool:
-  """HONDA_ACCORD two-motor hybrid on the Bosch-A harness with openpilot longitudinal; False for anything unreadable."""
-  if CP is None:
-    return False
-  try:
-    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
-    from opendbc.car.honda.values import CAR, HondaFlags
-    return bool(CP.brand == "honda" and CP.carFingerprint == CAR.HONDA_ACCORD and CP.openpilotLongitudinalControl and
-                CP.flags & HondaFlags.HYBRID and bosch_a_harness(CP))
-  except Exception:
-    return False
-
-
-def floor_start_speed(v_start, v_ego, lead):
-  """The MPC start speed with the crawl floor max(v_start, vEgo - margin), or v_start unchanged where it lets go."""
-  if not (START_FLOOR_V_MIN < v_ego < START_FLOOR_V_MAX) or lead is None or not lead.present:
-    return v_start
-  if lead.dRel >= START_FLOOR_D_MAX or lead.vLead >= max(v_ego + START_FLOOR_RELEASE_DV, START_FLOOR_RELEASE_LEAD_V):
-    return v_start
-  return max(v_start, v_ego - START_FLOOR_MARGIN)
-# ---- end BOSCH-A ----
-
-
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
 
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
-def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle,
-                     *, jerk_limit=True, speed_error=None):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
-  # speed_error: the cruise speed error with the Drive with Load dead zone (cruise_deadband.py); None is v_cruise - v_ego
+def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, *,
+                     predicted_speed: float | None = None, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
 
   if not e2e:
@@ -109,7 +52,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - v_ego if speed_error is None else speed_error, A_CRUISE_MIN, max_accel)
+  target_accel = np.clip(v_cruise - (v_ego if predicted_speed is None else predicted_speed), A_CRUISE_MIN, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
@@ -119,8 +62,12 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
 
 
 class LongitudinalPlanner:
-  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, bosch_a=None):
+  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None):
     self.CP = CP
+    tuning = developer_tuning or {}
+    self.action_delay_override = tuning.get("delay")
+    self.stop_speed = tuning.get("stop_speed", .3)
+    self.accel_ceiling = min(ACCEL_MAX, tuning.get("max_accel", ACCEL_MAX))
     self.mpc = LongitudinalMpc(dt=dt)
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
@@ -143,7 +90,6 @@ class LongitudinalPlanner:
     # Bosch-A brake release smoothing + short plan read-ahead (always on for Bosch-A Hondas; bosch_a_release.py).
     from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
     self.bosch_a_release = BoschARelease(CP, dt)
-    self.cruise_deadband = CruiseDeadband(cruise_deadband_enabled(CP))  # Drive with Load speed band; inert on other cars
     # Bosch-A stop hold + no gas inside the stop gap (always on for Bosch-A Hondas with the radar; bosch_a_stop_gap.py).
     from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)
@@ -161,7 +107,6 @@ class LongitudinalPlanner:
     self.allow_throttle = True
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
-    self.start_speed_floor = start_speed_floor_enabled(CP)  # BOSCH-A crawl floor (floor_start_speed); False elsewhere
     self.a_cruise = init_a
     self.output_a_target = init_a
     self.output_should_stop = False
@@ -216,10 +161,7 @@ class LongitudinalPlanner:
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
-    v_start = self.v_desired_filter.x
-    if self.start_speed_floor:  # BOSCH-A: hybrid creep vs the 2 s lag (floor_start_speed); the filter keeps its state
-      v_start = floor_start_speed(v_start, v_ego, sm['radarState'].leadOne)
-    self.mpc.set_cur_state(v_start, self.output_a_target)
+    self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
     # ---- BOSCH-A HOOK 2/3: HumanFollowing lead paths and the HumanAcceleration MPC cap (StarPilot planner: the
     # mpc.update call). Empty (stock call) unless the car passes human_following.enabled_for. ----
     bosch_a_mpc = {}
@@ -245,21 +187,22 @@ class LongitudinalPlanner:
     # Save starting point for next iteration
     a_prev = self.output_a_target
 
-    action_t = self.bosch_a_release.action_t(self.CP.longitudinalActuatorDelay)
+    action_delay = self.CP.longitudinalActuatorDelay if self.action_delay_override is None else self.action_delay_override
+    action_t = self.bosch_a_release.action_t(action_delay)
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
-    output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
+    output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc, self.stop_speed)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
-    cruise_speed_error = self.cruise_deadband.error(v_cruise, v_ego, active=not reset_state, dt=self.dt,
-                                                    v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS)
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
-                                     accel_coast, self.allow_throttle, speed_error=cruise_speed_error)
-    cruise_should_stop = should_stop(v_ego, self.a_cruise)
+                                     accel_coast, self.allow_throttle,
+                                     predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
+                                                      not sm['controlsState'].forceDecel else None))
+    cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
     # ahead is clear; no gas override involved. curve_offset is the Curve Speed offset already inside the e2e target.
@@ -300,8 +243,7 @@ class LongitudinalPlanner:
       # after engage get_cruise_accel jerk-limits from here and step() still limits brake onset.
       self.a_cruise = min(self.a_cruise, get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                                           self.a_cruise, steer_angle_without_offset, self.CP,
-                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False,
-                                                          speed_error=cruise_speed_error))
+                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False))
     if self.bosch_a_long is not None:
       output_a_target = self.bosch_a_long.step(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, prev=float(a_prev),
@@ -314,7 +256,7 @@ class LongitudinalPlanner:
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
     # ---- end BOSCH-A HOOK ----
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, self.accel_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

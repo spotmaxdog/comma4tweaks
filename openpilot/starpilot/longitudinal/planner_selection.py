@@ -27,7 +27,13 @@ def run_selected(params, starpilot_main, *, importer=import_module):
   selection = read_selection(params)
   if selection.starpilot:
     return starpilot_main()
-  return importer('openpilot.starpilot.longitudinal.upstream.plannerd').main()
+  plannerd = importer('openpilot.starpilot.longitudinal.upstream.plannerd')
+  if hasattr(plannerd, 'LongitudinalPlanner'):
+    # upstream/planner.py is hash-pinned (upstream/provenance.json): the hybrid Accord additions are a subclass in
+    # bosch_a_upstream.py, swapped in here (inert on every other car)
+    from openpilot.starpilot.longitudinal.bosch_a_upstream import LongitudinalPlanner
+    plannerd.LongitudinalPlanner = LongitudinalPlanner
+  return plannerd.main()
 
 
 def save_selection(params, value, expected, *, authorized):

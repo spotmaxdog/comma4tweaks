@@ -1,4 +1,4 @@
-"""BOSCH-A MPC start speed floor (upstream planner.py floor_start_speed): hybrid Accord on the Bosch-A harness only.
+"""BOSCH-A MPC start speed floor (bosch_a_upstream.floor_start_speed, subclassing the pinned upstream planner): hybrid Accord on the Bosch-A harness only.
 
 Incident shape: route 7 seg 10 t646.9-648.8, the car crawling at vEgo 0.43-0.47 behind a stopped car 2.2-3.1 m away while
 the MPC start speed (v_desired_filter) read 0.11-0.12. The real-MPC tests run the acados solver when it is built (the
@@ -12,10 +12,11 @@ import numpy as np
 from opendbc.car.honda.values import HondaFlags
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_toggles import RecordingSolver, submaster
-from openpilot.starpilot.longitudinal.upstream import mpc, planner
+from openpilot.starpilot.longitudinal.upstream import mpc
+from openpilot.starpilot.longitudinal import bosch_a_upstream as planner
 from openpilot.starpilot.longitudinal.upstream.mpc import T_IDXS as T_IDXS_MPC
 
-CONTROL_N_T_IDX = planner.CONTROL_N_T_IDX
+from openpilot.starpilot.longitudinal.upstream.planner import CONTROL_N_T_IDX
 
 
 def car(fingerprint='HONDA_ACCORD', brand='honda', long=True, radar_unavailable=False,

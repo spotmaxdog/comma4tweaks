@@ -41,10 +41,20 @@ RAMP_RATE = 0.4
 CEILING_TOL = 0.05  # m/s (rounding only: a ceiling just under the set speed is still a ceiling)
 
 
+def accord_bosch_a(CP) -> bool:
+  """The car gate for everything Drive with Load: the Bosch-A Accord with openpilot longitudinal. False for any other
+  car, and for a CP that cannot be read (a stub); decided from the CP alone, before any flag file is read."""
+  try:
+    return bool(CP.brand == "honda" and CP.carFingerprint == CAR.HONDA_ACCORD and CP.openpilotLongitudinalControl and
+                bosch_a_harness(CP))
+  except Exception:
+    return False
+
+
 def enabled_for(CP, flag_path: str = DRIVE_WITH_LOAD_FLAG) -> bool:
-  """The Bosch-A Accord with openpilot longitudinal and the Drive with Load switch on, read once at planner start."""
-  return bool(CP.brand == "honda" and CP.carFingerprint == CAR.HONDA_ACCORD and CP.openpilotLongitudinalControl and
-              bosch_a_harness(CP) and read_drive_with_load(flag_path)[0])
+  """The Bosch-A Accord with openpilot longitudinal and the Drive with Load switch on, read once at planner start.
+  The car is checked first: any other car never reads the flag file."""
+  return bool(accord_bosch_a(CP) and read_drive_with_load(flag_path)[0])
 
 
 class CruiseDeadband:
@@ -72,6 +82,16 @@ class CruiseDeadband:
     if self.recovering:
       return max(RECOVER_GAIN * error, request)
     return request
+
+  def accel_request(self, v_cruise: float, v_ego: float, active: bool, dt: float, v_set: float | None = None) -> float | None:
+    """The dead-zone accel target for get_cruise_accel's dwl_error, or None when the dead zone does not apply (off, not
+    active, below MIN_SPEED, a ceiling): None leaves the stock speed error and its response-time scaling untouched."""
+    if not self.enabled:
+      return None
+    if not (active and v_ego >= MIN_SPEED and v_cruise > 0.0) or (v_set is not None and v_cruise < v_set - CEILING_TOL):
+      self.reset()
+      return None
+    return self.error(v_cruise, v_ego, active, dt, v_set)
 
   def error(self, v_cruise: float, v_ego: float, active: bool, dt: float, v_set: float | None = None) -> float:
     """Speed error for get_cruise_accel (its accel target): v_cruise - v_ego, or the dead-zone request.

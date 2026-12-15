@@ -4,6 +4,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.toyota.values import ToyotaFlags
+from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow, supported as resume_window_supported
 
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.starpilot.car.events import event_rules, unsupported_gear
@@ -13,6 +14,7 @@ ButtonType = structs.CarState.ButtonEvent.Type
 GearShifter = structs.CarState.GearShifter
 EventName = log.OnroadEvent.EventName
 NetworkLocation = structs.CarParams.NetworkLocation
+LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 
 class CarEvents:
@@ -26,6 +28,8 @@ class CarEvents:
     self.low_speed_alert = False
     self.no_steer_warning = False
     self.silent_steer_warning = True
+    # Bosch-A Accord standstill auto-resume window (opendbc honda/bosch_resume_window.py); None on every other car
+    self.resume_window = StandstillResumeWindow(DT_CTRL) if resume_window_supported(CP) else None
 
   def update(self, CS: car.CarState, CS_prev: car.CarState, CC: car.CarControl):
     if self.CP.brand in ('body', 'mock'):
@@ -60,6 +64,16 @@ class CarEvents:
             events.add(EventName.cruiseDisabled)
       if self.CP.minEnableSpeed > 0 and CS.vEgo < 0.001:
         events.add(EventName.manualRestart)
+      if self.resume_window is not None:
+        # past the window the stop is held (controlsd reads this event back) until the driver presses RES or the gas
+        resume_pressed = any(be.pressed and be.type in (ButtonType.accelCruise, ButtonType.resumeCruise)
+                             for be in CS.buttonEvents)
+        self.resume_window.update(long_active=bool(CC.longActive),
+                                  stopping=CC.actuators.longControlState == LongCtrlState.stopping,
+                                  standstill=bool(CS.standstill), v_ego=float(CS.vEgo),
+                                  gas_pressed=bool(CS.gasPressed), resume_pressed=resume_pressed)
+        if self.resume_window.holding:
+          events.add(EventName.resumeRequired)
 
     elif self.CP.brand == 'toyota':
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3

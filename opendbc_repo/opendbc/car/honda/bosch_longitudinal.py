@@ -8,9 +8,10 @@ from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_coast import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad)
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
+from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
-from opendbc.car.honda.values import CAR, HondaFlags
+from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 # Cars on the ns live gas learner, each with its own calibration; every other car keeps the shared learner.
@@ -204,7 +205,12 @@ class BoschLongitudinal:
     # BOSCH_A_BRAKE_FORCE_ON: that request must not keep its BOSCH_A_BRAKE_MIN_HOLD_S hold (no gas, up to 1.5 s) into a
     # pull-away the plain force would have driven
     self.creep_ff_edge = False
-    self.creep_approach = CreepApproachGate()  # when creep braking may apply (bosch_creep_approach.py)
+    self.creep_approach = CreepApproachGate(2 * DT_CTRL)  # when creep braking may apply (bosch_creep_approach.py)
+    # Standstill auto-resume window mirror (bosch_resume_window.py): selfdrived owns the hold and the alert; here only a
+    # driver resume (RES or gas) out of a hold disarms the creep feedforward. RES is read as the SCM_BUTTONS level and
+    # edged here, since update() runs every other frame and would miss half of the one-frame buttonEvents.
+    self.resume_window = StandstillResumeWindow(2 * DT_CTRL) if self.creep_ff_enabled else None
+    self.resume_button_prev = False
     # Drive with load (bosch_coast.py): capped load in a speed band, zero load without regen. Bosch-A Accord only,
     # off until set_coast
     self.coast = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
@@ -305,7 +311,17 @@ class BoschLongitudinal:
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
     self.creep_ff = 0.0
-    # gate: bosch_creep_approach.py (armed while engaged; the owner accepts a later launch over a missed crawl)
+    if self.resume_window is not None:
+      res = getattr(CS, "cruise_buttons", 0) == CruiseButtons.RES_ACCEL
+      if self.resume_window.update(long_active=bool(CC.longActive),
+                                   stopping=actuators.longControlState == LongCtrlState.stopping,
+                                   standstill=bool(getattr(CS.out, "standstill", False)), v_ego=CS.out.vEgo,
+                                   gas_pressed=bool(CS.out.gasPressed),
+                                   resume_pressed=res and not self.resume_button_prev):
+        self.creep_approach.disarm_for_launch()
+      self.resume_button_prev = res
+    # gate: bosch_creep_approach.py (armed while engaged; the owner accepts a later launch over a missed crawl; a driver
+    # resume out of the standstill hold disarms it until ARM_V)
     approach = self.creep_ff_enabled and self.creep_approach.update(CS.out.vEgo, CC.longActive)
     if (approach and CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
         target < CREEP_FF_TARGET_MAX and CS.out.vEgo > CREEP_FF_V_MIN):

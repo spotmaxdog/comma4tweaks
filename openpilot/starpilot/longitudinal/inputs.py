@@ -4,7 +4,7 @@ from dataclasses import replace
 import os
 import time
 
-from openpilot.starpilot.longitudinal.extension import LongitudinalContext
+from openpilot.starpilot.longitudinal.extension import LongitudinalContext, bosch_a_accord
 from opendbc.car.hyundai.blended_stopping import eligible as blended_longitudinal_eligible
 
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
@@ -86,6 +86,8 @@ class LongitudinalInputs:
     self.toyota_sienna_production = toyota_production and str(self.CP.carFingerprint) == SIENNA_4G
     self.ioniq6_start_enabled = ioniq6_start_eligible(self.CP)
     self.force_stop_distance_braking = distance_braking_eligible(self.CP)
+    # Bosch-A Accord standstill auto-resume window: selfdrived's resumeRequired (car_events.py) holds the stop (extension.py)
+    self.bosch_a_resume_hold = bosch_a_accord(self.CP)
     gm_policy = gm_pedal_policy_for(self.CP)
     self.gm_start_enabled = gm_policy is not None and gm_policy.friction_variant
     installed_policy = installed_policy_for(self.CP)
@@ -155,6 +157,8 @@ class LongitudinalInputs:
 
   def context(self, active):
     context = self._vehicle_context(active)
+    if self.bosch_a_resume_hold:
+      context = replace(context, resume_required=self._resume_required())
     if active and self.force_stop_distance_braking:
       from openpilot.starpilot.longitudinal.force_stop_braking import current_braking
       context = replace(context, force_stop_braking=current_braking(self.sm, time.monotonic_ns()))
@@ -186,6 +190,15 @@ class LongitudinalInputs:
         if self.gm_ascm_enabled and active else self._gm_euv_evidence()
         if self.gm_euv_enabled and active else self._gm_volt_stop_from_observation(volt_observation),
     )
+
+  def _resume_required(self):
+    # controlsd's own onroadEvents (it already reads overrideLongitudinal from it); selfdrived republishes on any change
+    try:
+      from openpilot.cereal import log
+      name = log.OnroadEvent.EventName.resumeRequired
+      return any(event.name == name for event in self.sm['onroadEvents'])
+    except (KeyError, AttributeError, TypeError):
+      return False
 
 
   def resume_sources_current(self):

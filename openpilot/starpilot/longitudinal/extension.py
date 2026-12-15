@@ -31,6 +31,12 @@ STOP_LATCH_V = 0.6  # m/s, above the 0.42-0.47 m/s crawl of event 1 and the 0.33
 #    Note: event 2 747.06-747.49 held v 0.28-0.29 at -0.61..-0.73, so -0.6 cuts the ramp time rather than stopping on its own.
 STOP_CREEP_FLOOR = -0.6  # m/s^2, ~ the measured creep deficit
 STOP_CREEP_FLOOR_V = 0.05  # m/s, rolling; at a standstill only the ramp applies
+# 3. Standstill auto-resume window (owner decision 2026-12-13, opendbc bosch_resume_window.py): RESUME_WINDOW_S after a true
+#    standstill selfdrived adds resumeRequired, and while it is up the state is held at stopping whatever the plan asks
+#    (the stopping ramp to CP.stopAccel; ACC_CONTROL STANDSTILL=1, STANDSTILL_RELEASE=0, BRAKE_REQUEST=1, no gas). The event
+#    clears on the driver's RES or gas press; a clear while still engaged (RES) or with the gas pressed (an override, so
+#    long control is off that frame) is a driver launch and disarms the creep floor gate until vEgo > ARM_V. A clear on
+#    a brake press or cancel is a disengage, and the gate is left as it was. Stops shorter than the window run as before.
 
 
 def bosch_a_accord(cp) -> bool:
@@ -66,6 +72,7 @@ class LongitudinalContext:
   profile_max_accel: float | None = None
   faster_takeoffs: bool = False
   force_stop_braking: bool = False
+  resume_required: bool = False  # Bosch-A Accord: selfdrived's resumeRequired is up (standstill auto-resume window)
 
 
 class LongitudinalExtension:
@@ -85,8 +92,10 @@ class LongitudinalExtension:
     self.force_stop_distance_braking = distance_braking_eligible(CP)
     self.bosch_a_stop_latch = bosch_a_accord(CP)
     self.bosch_a_creep_floor = bosch_a_accord_hybrid(CP)
-    self.creep_approach = CreepApproachGate()  # when the floor may apply (opendbc bosch_creep_approach.py)
+    self.creep_approach = CreepApproachGate(DT_CTRL)  # when the floor may apply (opendbc bosch_creep_approach.py)
     self.creep_floor_allowed = False
+    self.bosch_a_resume_hold = self.bosch_a_stop_latch  # 3. above; LongitudinalInputs reads the event on the same gate
+    self.resume_required_prev = False
     self.vehicle_target = getattr(self.vehicle_policy, "target", None)
     self.kp = self.vehicle_policy.kp if self.vehicle_policy is not None else 0.0
     self.ki = getattr(self.vehicle_policy, "ki", None)
@@ -143,11 +152,20 @@ class LongitudinalExtension:
         state != LongCtrlState.off and not should_stop and not CS.brakePressed and
         self.toyota_output.hold_stopped_lead(CS.vEgo, context.leads)):
       state = LongCtrlState.stopping
+    resume_hold = False
+    if self.bosch_a_resume_hold:
+      required = bool(context.resume_required)
+      if self.resume_required_prev and not required and (active or getattr(CS, 'gasPressed', False)):
+        self.creep_approach.disarm_for_launch()
+      self.resume_required_prev = required
+      resume_hold = required and active
     if self.bosch_a_creep_floor:
       self.creep_floor_allowed = self.creep_approach.update(CS.vEgo, active)
     if (self.bosch_a_stop_latch and active and previous_state == LongCtrlState.stopping and
         state == LongCtrlState.pid and not CS.brakePressed and not getattr(CS, 'gasPressed', False) and
         CS.vEgo < STOP_LATCH_V and a_target < 0.0):
+      state = LongCtrlState.stopping
+    if resume_hold and state != LongCtrlState.off:
       state = LongCtrlState.stopping
     return state
 

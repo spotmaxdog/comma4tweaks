@@ -46,7 +46,8 @@ from opendbc.car.structs import car as car_schema
 from openpilot.starpilot.ui.device_state import DeviceRequest, DeviceState
 from openpilot.starpilot.ui.home_state import DriveStatsData, HomeMode, HomeState
 from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
-from openpilot.starpilot.ui.onroad_state import conditional_lead_from_message
+from openpilot.starpilot.ui.onroad_state import conditional_lead_from_message, accel_value, accel_source_ok, honda_glide
+from openpilot.starpilot.longitudinal.cruise_deadband import accord_bosch_a
 from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, ObservationKind, OnroadAlert,
                                                 OnroadState, SpeedLimitObservation, is_personality_notice, speed_limit_from_message)
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
@@ -912,6 +913,15 @@ class RuntimeSnapshotAdapter:
       0 < drive_id == display_force_stop.driveStartMonoTime < display_force_stop.modelMonoTime ==
       getattr(display_plan, 'modelMonoTime', None) <= display_force_stop.sourcePlanMonoTime ==
       sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan'])
+    accel_command = accel_value(getattr(getattr(display_control, 'actuators', None), 'accel', None))
+    accel_ok = accel_source_ok(accel_command, control is not None, display_long_active)
+    car_output = display_message(sm, 'carOutput', now_ns, after_frame=after) if started else None
+    output_actuators = getattr(car_output, 'actuatorsOutput', None)
+    accel_output = accel_value(getattr(output_actuators, 'accel', None))
+    accel_glide = honda_glide(accord_bosch_a(cp) if cp is not None else False, display_long_active,
+                              bool(display_car_valid and getattr(display_car, 'brakePressed', False)),
+                              bool(display_car_valid and getattr(display_car, 'gasPressed', False)),
+                              getattr(output_actuators, 'gas', None), accel_output)
     onroad = OnroadState(weather_location=weather_location, developer_metrics=developer_metrics, stop_sign_observed_ns=stop_observed_ns,
                          engaged=display_lat_active or display_long_active or longitudinal_overridden, camera_available=started,
                          speed_mps=raw_speed, cruise_kph=cruise, speed_limit=observation,
@@ -970,7 +980,9 @@ class RuntimeSnapshotAdapter:
                          model_confidence_overriding=str(getattr(display_selfdrive, 'state', '')) in ('preEnabled', 'overriding'),
                          lead_indicator_source_fresh=display_model is not None and display_radar is not None,
                          force_stop=bool(display_force_stop is not None and
-                                         (display_force_stop.forceStopBraking or display_force_stop.forceStopHolding)))
+                                         (display_force_stop.forceStopBraking or display_force_stop.forceStopHolding)),
+                         accel_command=accel_command if accel_ok else None, accel_output=accel_output,
+                         accel_glide=accel_glide, accel_source_available=accel_ok)
 
     ancillary_key = (bool(ui.started), int(ui.started_frame), confirmed_offroad)
     ancillary = self._onroad_view_ancillary if onroad_view_only else self._onroad_ancillary

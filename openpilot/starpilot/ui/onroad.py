@@ -42,6 +42,7 @@ from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, is_personality_notice, manual_slc_confirmation, slc_action_occludes
 from openpilot.starpilot.ui.onroad_stopped_timer import duration_color, duration_text, timer_size
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
+from openpilot.starpilot.ui.onroad_accel_bar import AccelBarWidget
 from openpilot.starpilot.ui.onroad_navigation import NavigationCard
 from openpilot.starpilot.ui.onroad_navigation_favorites import NavigationFavorites
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
@@ -200,9 +201,21 @@ class OnroadView:
     else:
       self.compact_hud = CompactHudRenderer(fonts, asset_directory)
       self.compact_sidebar = MiciSidebarWidgets(fonts)
+      self.accel_bar = AccelBarWidget()
       self.personality = self.compact_sidebar.personality
       self._fade_path = asset_directory / "icons_mici/onroad/onroad_fade.png"
       self._fade: rl.Texture | None = None
+
+  def _draw_compact_fade(self, state: OnroadState, frame: rl.Rectangle) -> None:
+    if getattr(state.appearance, 'bright_video', False):
+      from openpilot.starpilot.ui.onroad_bright_video import draw_bright_fade
+      draw_bright_fade(frame)
+    else:
+      rl.draw_texture_ex(self._prepare_compact_fade(), rl.Vector2(0, 0), 0, 1, rl.WHITE)
+    # the acceleration bar goes right over the video and fade, left of the rail, so HUD widgets and alerts stay on top of it
+    accel_bar = getattr(self, "accel_bar", None)
+    if accel_bar is not None and not (state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
+      accel_bar.render(frame, state, compact_border(state.customization)[1])
 
   def _prepare_compact_fade(self) -> rl.Texture:
     if self._fade is None:
@@ -569,8 +582,7 @@ class OnroadView:
         self.background_layer(frame, state)
       ordered = bool(state.customization.get("widgetOrder", {}).get("compact"))
       if ordered:
-        fade = self._prepare_compact_fade()
-        rl.draw_texture_ex(fade, rl.Vector2(0, 0), 0, 1, rl.WHITE)
+        self._draw_compact_fade(state, frame)
         clip.end_scissor_mode()
         clip.begin_scissor_mode(0, 0, 536, 240)
         self._ordered_widgets(frame, state, driver_camera=driver_camera, stock_layer=stock_layer if use_stock else None)
@@ -579,8 +591,7 @@ class OnroadView:
         if self.extra_overlays is not None:
           self.extra_overlays(frame, state)
       else:
-        fade = self._prepare_compact_fade()
-        rl.draw_texture_ex(fade, rl.Vector2(0, 0), 0, 1, rl.WHITE)
+        self._draw_compact_fade(state, frame)
         if state.alert.size == AlertSize.NONE and not driver_camera:
           self.compact_hud.render(state)
           if placement(state.customization, "compact", "torque_bar")["enabled"]:

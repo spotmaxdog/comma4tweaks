@@ -233,6 +233,10 @@ class OnroadState:
   model_confidence_overriding: bool = False
   lead_indicator_source_fresh: bool = False
   force_stop: bool = False  # Enhanced Stop is braking for, or holding at, a stop
+  accel_command: float | None = None  # m/s^2 openpilot commands (carControl.actuators.accel); None when unavailable
+  accel_output: float | None = None  # m/s^2 actually sent (carOutput.actuatorsOutput.accel); None when unavailable
+  accel_glide: bool = False  # Honda Bosch-A only: zero-torque coast (no gas, no brake request)
+  accel_source_available: bool = False  # accel_command is fresh and valid
   customization: dict = field(default_factory=default_document)
   wheel_acceleration: float | None = None
   wheel_rotation: float = 0.0
@@ -285,7 +289,46 @@ class OnroadState:
     if self.model_confidence is not None and (not math.isfinite(self.model_confidence) or
                                                not 0 <= self.model_confidence <= 1):
       raise ValueError("Model confidence must be normalized")
+    for accel in (self.accel_command, self.accel_output):
+      if accel is not None and (type(accel) not in (int, float) or not math.isfinite(accel)):
+        raise ValueError("Acceleration must be finite")
 
+
+
+HONDA_GLIDE_GAS = 30.0  # raw Honda gas command at zero torque (bosch_dwl.GLIDE_GAS); 0 while braking, 100+ on throttle
+HONDA_GLIDE_GAS_TOLERANCE = 2.5  # the brake-release gas restarts at 35 (bosch_longitudinal), so keep clear of it
+HONDA_GLIDE_ACCEL_MIN = -0.3
+HONDA_GLIDE_ACCEL_MAX = 0.4
+
+
+def accel_value(value) -> float | None:
+  """A finite acceleration in m/s^2, or None for anything else (missing, NaN, inf, not a number)."""
+  if value is None or isinstance(value, bool):
+    return None
+  try:
+    value = float(value)
+  except (TypeError, ValueError):
+    return None
+  return value if math.isfinite(value) else None
+
+
+def accel_source_ok(command: float | None, fresh: bool, long_active: bool) -> bool:
+  """accel_command is a real command: a fresh carControl, a finite value, and longitudinal control active. With it
+  inactive (cruise off, driver override) the controller reports a forced 0, which must not be shown as a command."""
+  return bool(fresh and command is not None and math.isfinite(command) and long_active)
+
+
+def honda_glide(gate: bool, long_active: bool, brake_pressed: bool, gas_pressed: bool, raw_gas: float | None,
+                accel_output: float | None) -> bool:
+  """Zero-torque glide on the Honda Bosch-A Accord. gate is accord_bosch_a(CP); carOutput gas means something else
+  on every other car, so it is never read there."""
+  if not gate or not long_active or brake_pressed or gas_pressed:
+    return False
+  raw_gas = accel_value(raw_gas)
+  if raw_gas is None or accel_output is None or not math.isfinite(accel_output):
+    return False
+  return bool(abs(raw_gas - HONDA_GLIDE_GAS) <= HONDA_GLIDE_GAS_TOLERANCE and
+              HONDA_GLIDE_ACCEL_MIN <= accel_output <= HONDA_GLIDE_ACCEL_MAX)
 
 
 @dataclass(frozen=True)

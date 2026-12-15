@@ -96,6 +96,10 @@ DEFAULTS = {
   "SignalMetrics": False,
   "ShowSpeedLimits": True,
   "UseVienna": False,
+  "AccelBarWidget": True,
+  "ConfidenceNumber": True,
+  "DistanceNumbers": True,
+  "BrightVideo": True,
 }
 MAX_RAW_BYTES = 16
 # Superseded by the onroad customization document; read only to retire them.
@@ -177,6 +181,10 @@ class OnroadAppearance:
   driver_camera_on_reverse: bool = False
   hide_personality_alerts: bool = False
   wheel_pedal_feedback: bool = False
+  show_accel_bar: bool = True
+  show_confidence_number: bool = True
+  show_distance_numbers: bool = True
+  bright_video: bool = True
 
 
 def onroad_appearance(params: Any) -> OnroadAppearance:
@@ -204,4 +212,8 @@ def onroad_appearance(params: Any) -> OnroadAppearance:
     lead_info_metric=metric,
     camera_view=camera_view if camera_view is not None else CameraViewChoice.STANDARD,
     driver_camera_on_reverse=values["DriverCamera"] is True,
+    show_accel_bar=values["AccelBarWidget"] is not False,
+    show_confidence_number=values["ConfidenceNumber"] is not False,
+    show_distance_numbers=values["DistanceNumbers"] is not False,
+    bright_video=values["BrightVideo"] is not False,
   )

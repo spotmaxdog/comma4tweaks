@@ -280,7 +280,7 @@ def test_stop_line_shows_for_e2e_plans_and_turns_red_when_committed():
   draws = Mock()
   with pytest.MonkeyPatch.context() as patch:
     patch.setattr(pm, 'draw_polygon', draws)
-    renderer._markers = pm.PathMarkerInput(indicator=True, stop_committed=True)
+    renderer._markers = pm.PathMarkerInput(indicator=True, stop_committed=True, show_distance_numbers=False)
     renderer._draw_markers()
   color = draws.call_args.args[2]
   assert (color.r, color.g, color.b) == (COLOR_FORCE_STOP.r, COLOR_FORCE_STOP.g, COLOR_FORCE_STOP.b)

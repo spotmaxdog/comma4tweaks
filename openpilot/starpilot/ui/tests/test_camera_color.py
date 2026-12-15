@@ -87,6 +87,7 @@ def test_both_native_renderers_send_float_blend_and_current_stream_flags(module,
   camera._road_camera_val = np.zeros(1, dtype=np.int32)
   camera._enhance_driver_val = np.zeros(1, dtype=np.int32)
   camera._engaged_val = np.zeros(1, dtype=np.int32)
+  camera._bright_loc, camera._bright_val = 14, np.zeros(1, dtype=np.int32)
   calls = {}
   monkeypatch.setattr(module.rl, 'set_shader_value', lambda _shader, location, value, kind: calls.update({location: (value[0], kind)}))
   camera._update_texture_color_filtering()

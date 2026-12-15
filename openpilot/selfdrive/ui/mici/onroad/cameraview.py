@@ -9,7 +9,8 @@ from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView as BaseCameraView, VERSION, VERTEX_SHADER as VERTEX_SHADER, CONNECTION_RETRY_INTERVAL
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.starpilot.ui.camera_color import ROAD_COLOR_SHADER, camera_color_curve, road_color_strength
+from openpilot.starpilot.ui.camera_color import ROAD_COLOR_SHADER_BRIGHTABLE, camera_color_curve, road_color_strength
+from openpilot.starpilot.ui.onroad_bright_video import bright_video_enabled
 
 
 
@@ -25,7 +26,7 @@ FRAME_FRAGMENT_SHADER = """
   uniform int engaged;
   uniform int enhance_driver;
   uniform float color_strength;
-  """ + ROAD_COLOR_SHADER + """
+  """ + ROAD_COLOR_SHADER_BRIGHTABLE + """
 
   void main() {
     vec4 color = texture(texture0, fragTexCoord);
@@ -58,7 +59,7 @@ TEXTURE_FRAGMENT_SHADER = VERSION + """
   uniform int engaged;
   uniform int enhance_driver;
   uniform float color_strength;
-  """ + ROAD_COLOR_SHADER + """
+  """ + ROAD_COLOR_SHADER_BRIGHTABLE + """
 
   void main() {
     float y = texture(texture0, fragTexCoord).r;
@@ -100,6 +101,8 @@ class CameraView(BaseCameraView):
     assert self.shader is not None
     self._engaged_loc = rl.get_shader_location(self.shader, "engaged")
     self._engaged_val = np.array([1], dtype=np.int32)
+    self._bright_loc = rl.get_shader_location(self.shader, "bright_video")
+    self._bright_val = np.zeros(1, dtype=np.int32)
     self._color_strength_loc = rl.get_shader_location(self.shader, "color_strength")
     self._color_strength_val = np.zeros(1, dtype=np.float32)
     self._enhance_driver_loc = rl.get_shader_location(self.shader, "enhance_driver")
@@ -191,7 +194,7 @@ class CameraView(BaseCameraView):
   def _frame_color(self) -> tuple[np.ndarray, float]:
     if self._stream_type == VisionStreamType.VISION_STREAM_CABIN:
       return camera_color_curve(None, cabin_engaged=ui_state.status != UIStatus.DISENGAGED)
-    return camera_color_curve(road_color_strength(ui_state))
+    return camera_color_curve(road_color_strength(ui_state), bright=bright_video_enabled(getattr(ui_state, 'params', None)))
 
 
 
@@ -199,10 +202,12 @@ class CameraView(BaseCameraView):
   def _update_texture_color_filtering(self):
     assert self.shader is not None
     self._color_strength_val[0] = road_color_strength(ui_state)
+    self._bright_val[0] = int(bright_video_enabled(getattr(ui_state, 'params', None)))
     self._engaged_val[0] = 1 if ui_state.status != UIStatus.DISENGAGED else 0
     self._enhance_driver_val[0] = int(self._stream_type == VisionStreamType.VISION_STREAM_CABIN)
     rl.set_shader_value(self.shader, self._color_strength_loc, self._color_strength_val, rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT)
     rl.set_shader_value(self.shader, self._engaged_loc, self._engaged_val, rl.ShaderUniformDataType.SHADER_UNIFORM_INT)
+    rl.set_shader_value(self.shader, self._bright_loc, self._bright_val, rl.ShaderUniformDataType.SHADER_UNIFORM_INT)
     rl.set_shader_value(self.shader, self._enhance_driver_loc, self._enhance_driver_val, rl.ShaderUniformDataType.SHADER_UNIFORM_INT)
 
   def _ensure_connection(self) -> bool:

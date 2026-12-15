@@ -29,9 +29,17 @@ highp vec3 road_color(highp vec3 rgb, highp float strength) {
 }
 """
 
+_SHADOW_LINE = "  rgb *= 1.0 + 0.12 * (high * (3.0 - 2.0 * high) - 1.0);\n"
+assert _SHADOW_LINE in ROAD_COLOR_SHADER
+# Same function with the engaged shadow/midtone darkening removed (compile-time choice).
+ROAD_COLOR_SHADER_BRIGHT = ROAD_COLOR_SHADER.replace(_SHADOW_LINE, "")
+# Same function, but the darkening is skipped at runtime when `uniform int bright_video` is nonzero.
+ROAD_COLOR_SHADER_BRIGHTABLE = "uniform int bright_video;\n" + ROAD_COLOR_SHADER.replace(
+  _SHADOW_LINE, "  if (bright_video == 0) {\n  " + _SHADOW_LINE.lstrip() + "  }\n")
+
 
 @cache
-def camera_color_curve(strength: float | None, *, cabin_engaged: bool | None = None) -> tuple[np.ndarray, float]:
+def camera_color_curve(strength: float | None, *, cabin_engaged: bool | None = None, bright: bool = False) -> tuple[np.ndarray, float]:
   # rl.cpu.nv12 samples a channel ramp covering -512 through 767 before clamping.
   rgb = np.clip((np.arange(1280) - 512) / 255, 0.0, 1.0)
   saturation = 1.0 if strength is None else strength
@@ -47,7 +55,7 @@ def camera_color_curve(strength: float | None, *, cabin_engaged: bool | None = N
     rgb = rgb ** (1.0 / 1.28)
   elif strength <= 0.2:
     rgb = np.clip((rgb ** (1.0 / 1.28) - 0.5) * 1.25 + 0.5, 0.0, 1.0)
-  else:
+  elif not bright:
     rgb *= 1.0 + 0.12 * (rgb * rgb * (3.0 - 2.0 * rgb) - 1.0)
   return np.rint(rgb * 255).astype(np.uint8), saturation
 

@@ -9,7 +9,7 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
-from openpilot.starpilot.ui.appearance_preferences import format_lead_info
+from openpilot.starpilot.ui.appearance_preferences import LeadInfoMode, format_lead_info
 from openpilot.starpilot.ui.onroad_cem_gauge import COLOR_FORCE_STOP
 from openpilot.starpilot.ui.onroad_conditional import stop_active
 from openpilot.starpilot.ui.raylib import rl
@@ -38,6 +38,7 @@ STOP_APPEAR_DISTANCE = (8.0, 50.0)  # m
 STOP_LEAD_MARGIN = 15.0  # m, a lead this close past the stop is what it's stopping for
 LANE_EDGES = (-1.8, 1.8)  # m, a 3.6 m lane for a stop line without lane lines
 LANE_LINE_PROB = 0.5
+STOP_NUMBER_FONT = 32  # px, the planned stop distance beside the stop line
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,26 @@ class PathMarkerInput:
   metric: bool | None = None
   lateral_active: bool = False
   stop_committed: bool = False
+  show_distance_numbers: bool = True  # unitless lead number and the planned stop distance
+
+
+def strip_units(text: str) -> str:
+  """'45 ft' -> '45', '+3 mph' -> '+3': the numbers format_lead_info produces, without the unit label."""
+  return text.partition(" ")[0]
+
+
+def stop_number_text(distance_m: float, metric: bool | None) -> str:
+  """The planned stop distance as a bare integer: meters when metric, feet when imperial, nothing when unknown."""
+  if metric is None:  # unit system unknown: format_lead_info shows nothing either
+    return ""
+  try:
+    distance = float(distance_m)
+  except (TypeError, ValueError, OverflowError):
+    return ""
+  if not math.isfinite(distance):
+    return ""
+  distance = max(distance, 0.0)
+  return str(round(distance if metric else distance * 3.28084))
 
 
 def path_markers(state) -> PathMarkerInput:
@@ -57,7 +78,8 @@ def path_markers(state) -> PathMarkerInput:
   indicator = bool(appearance.show_lead_indicator and state.lead_indicator_source_fresh)
   return PathMarkerInput(indicator=indicator, info_mode=int(appearance.lead_info_mode), metric=appearance.lead_info_metric,
                          lateral_active=bool(state.lateral_active),
-                         stop_committed=indicator and (stop_active(state) or bool(state.force_stop)))
+                         stop_committed=indicator and (stop_active(state) or bool(state.force_stop)),
+                         show_distance_numbers=bool(getattr(appearance, 'show_distance_numbers', True)))
 
 
 def valid_lead_numbers(lead) -> bool:
@@ -296,6 +318,14 @@ class PathMarkers:
       alpha = stop.fade_filter.x if stop.committed else stop.fade_filter.x * STOP_OPACITY
       base = COLOR_FORCE_STOP if stop.committed else rl.WHITE
       draw_polygon(self._rect, stop.strip, rl.Color(base.r, base.g, base.b, int(255 * alpha)))
+    try:
+      self._draw_lead_marker(stop)
+    finally:
+      markers = self._markers
+      if stop.box is not None and stop.strip is not None and markers is not None and markers.show_distance_numbers:
+        self._draw_stop_number(stop.box, stop_number_text(stop.d, markers.metric), min(1.0, stop.fade_filter.x))
+
+  def _draw_lead_marker(self, stop):
     lead = self._lead
     if lead.box is None or lead.strip is None:
       return
@@ -304,6 +334,8 @@ class PathMarkers:
     draw_polygon(self._rect, lead.strip, color if color is not None else rl.Color(255, 255, 255, int(255 * alpha)))
     markers = self._marker_input()
     text = format_lead_info(lead.info, markers.info_mode, markers.metric) if lead.info is not None else ""
+    if markers.show_distance_numbers and markers.info_mode == LeadInfoMode.DISTANCE:
+      text = strip_units(text)
     if text:
       self._draw_lead_info(lead.box, text, min(1.0, alpha / LEAD_OPACITY[True][0]), stop.box)
 
@@ -336,3 +368,19 @@ class PathMarkers:
         rl.draw_text_ex(font, label, rl.Vector2(x + dx, y + dy), label_size, 0, rl.Color(0, 0, 0, a))
       rl.draw_text_ex(font, label, rl.Vector2(x, y), label_size, 0, rl.Color(255, 255, 255, a))
       y += label_size * FONT_SCALE
+
+  def _draw_stop_number(self, line: rl.Rectangle, text: str, alpha: float):
+    """The stop distance, unitless, right of the stop line and centered on it; on the left when the right has no room."""
+    if not text or alpha <= 0:
+      return
+    font, gap, rect, size = gui_app.font(FontWeight.SEMI_BOLD), self.LINE_PX[1], self._rect, STOP_NUMBER_FONT
+    width, height = measure_text_cached(font, text, size).x, size * FONT_SCALE
+    x = line.x + line.width + gap
+    if x + width > rect.x + rect.width - gap:
+      x = line.x - gap - width
+    x = min(max(x, rect.x + gap), rect.x + rect.width - gap - width)
+    y = min(max(line.y + line.height / 2 - height / 2, rect.y), rect.y + rect.height - height)
+    a, o = int(255 * alpha), max(1, round(size / 30))
+    for dx, dy in ((-o, -o), (0, -o), (o, -o), (-o, 0), (o, 0), (-o, o), (0, o), (o, o)):
+      rl.draw_text_ex(font, text, rl.Vector2(x + dx, y + dy), size, 0, rl.Color(0, 0, 0, a))
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, rl.Color(255, 255, 255, a))

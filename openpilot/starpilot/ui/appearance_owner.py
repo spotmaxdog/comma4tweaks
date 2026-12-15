@@ -32,6 +32,10 @@ LABELS = {
   "LeadInfo": "Lead Info",
   "SignalMetrics": "C4 turn signal animation",
   "BlindSpotMetrics": "C4 red blind-spot border",
+  "AccelBarWidget": "Acceleration bar",
+  "ConfidenceNumber": "Confidence as number",
+  "DistanceNumbers": "Distance numbers (no units)",
+  "BrightVideo": "Brighter driving video",
 }
 
 
@@ -42,10 +46,11 @@ class AppearanceOwner:
 
   def snapshot(self, profile: Profile, *, include_large: bool = False) -> FeatureSettingsState:
     parked = self.parked()
-    compact_only = ("StockConfidenceBallWidget", "DriverCamera")
+    compact_only = ("StockConfidenceBallWidget", "DriverCamera", "AccelBarWidget", "ConfidenceNumber", "BrightVideo")
     keys = tuple(key for key in DEFAULTS if key not in compact_only and key in LABELS) if profile == Profile.LARGE else \
       ("DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus",
-       "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics")
+       "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "AccelBarWidget", "ConfidenceNumber",
+       "DistanceNumbers", "BrightVideo")
     if profile == Profile.COMPACT and include_large:
       keys = ("DeveloperSidebar", *keys)
     rows = []

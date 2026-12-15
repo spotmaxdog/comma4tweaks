@@ -81,6 +81,26 @@ def compact_wheel_warning(state: OnroadState) -> bool:
   return alert.user_prompt or alert.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired
 
 
+def number_text(confidence: float, engaged: bool, overriding: bool) -> str:
+  if not (engaged or overriding) or confidence < 0:
+    return '--'
+  return str(max(0, min(100, round(confidence * 100))))
+
+
+def number_color(confidence: float, engaged: bool, overriding: bool) -> tuple[int, int, int, int]:
+  """Red at 0, yellow at 0.5, green from 0.8 (blending between); white while overriding, dim gray when unavailable."""
+  if overriding:
+    return 255, 255, 255, 255
+  if not engaged or confidence < 0:
+    return 110, 110, 110, 255
+  c = max(0.0, min(1.0, confidence))
+  if c >= 0.5:
+    t = min(1.0, (c - 0.5) / 0.3)  # yellow -> green
+    return round(255 - 255 * t), 255, round(60 * t), 255
+  t = c / 0.5  # red -> yellow
+  return 255, round(40 + 215 * t), 0, 255
+
+
 class CompactHudRenderer:
   """Transient compact MAX, detached speed-limit sign and native steering wheel."""
 
@@ -372,6 +392,10 @@ class MiciSidebarWidgets:
     target = value if value is not None and (engaged or overriding) else -0.5
     confidence = self._confidence_filter.update(target)
     top, bottom = confidence_colors(confidence, engaged=value is not None and engaged, overriding=value is not None and overriding)
+    if getattr(state.appearance, 'show_confidence_number', False) and self.fonts is not None:
+      self._confidence_number(rect, confidence, value is not None and engaged, value is not None and overriding)
+      self._ball_start = None
+      return
     key = top.r, top.g, top.b
     if value is None or overriding or not engaged or state.alert.size != AlertSize.NONE:
       self._ball_start = None
@@ -390,6 +414,13 @@ class MiciSidebarWidgets:
     rl.draw_rectangle_gradient_v(int(center_x - radius), int(center_y - radius), 2 * radius, 2 * radius, top, bottom)
     outer = math.ceil(radius * math.sqrt(2)) + 1
     rl.draw_ring(rl.Vector2(int(center_x), int(center_y)), radius, outer, 0, 360, 20, rl.BLACK)
+
+  def _confidence_number(self, rect: rl.Rectangle, confidence: float, engaged: bool, overriding: bool) -> None:
+    text = number_text(confidence, engaged, overriding)
+    r, g, b, a = number_color(confidence, engaged, overriding)
+    measured = self.fonts.measure(text, FontRole.BOLD, 26)
+    self.fonts.draw(text, FontRole.BOLD, 26, rect.x + rect.width / 2 - measured.width / 2,
+                    rect.y + rect.height / 2 - measured.height / 2, rl.Color(r, g, b, a))
 
   def _chill_icon(self, rect: rl.Rectangle) -> None:
     draw_moon(rl.Rectangle(rect.x + rect.width / 2 - 21, rect.y + rect.height / 2 - 21, 42, 42))

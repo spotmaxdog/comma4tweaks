@@ -256,6 +256,7 @@ class CameraDisplayTests(unittest.TestCase):
     camera._color_strength_loc = 3
     camera._enhance_driver_val = np.array([0], dtype=np.int32)
     camera._engaged_loc = 1
+    camera._bright_loc, camera._bright_val = 4, np.array([0], dtype=np.int32)
     camera._enhance_driver_loc = 2
     camera.shader = rl.Shader()
     camera._initialize_textures = Mock()

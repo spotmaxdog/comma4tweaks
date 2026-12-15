@@ -303,12 +303,15 @@ class BluezPhone:
   def _run_btmgmt(self, major: int, minor: int) -> bool:
     commands = []
     if shutil.which("btmgmt"):
-      commands.append(["sudo", "-n", "btmgmt", "--index", "0", "class", str(major), str(minor)])
+      # btmgmt wants the minor already shifted into the class of device (its low two bits must be 0): smartphone is 3 << 2 = 12.
+      # Passing 3 is rejected ("Invalid Parameters"), so the phone class never stuck and the car saw an audio device.
+      commands.append(["sudo", "-n", "btmgmt", "--index", "0", "class", str(major), str(minor << 2)])
     if shutil.which("hciconfig"):
       commands.append(["sudo", "-n", "hciconfig", "hci0", "class", f"{(major << 8) | (minor << 2):#08x}"])
     for command in commands:
       try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        # btmgmt hangs when stdin is at EOF (a daemon's /dev/null), so give it a line of input
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5, input="\n")
         if result.returncode == 0:
           return True
         self.log("class_command_failed", command=command[2], stderr=result.stderr.strip()[-200:])

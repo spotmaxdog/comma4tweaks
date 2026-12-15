@@ -89,11 +89,22 @@ def short_uuids(device: dict) -> list[str]:
 def encoder_preference(configured: str) -> str:
   return 'hardware' if COMMA_HARDWARE else configured
 
+def projection_state(session) -> str:
+  """The status state while a session runs: projecting, the car showing its own screen, or (head-unit fix only: the car
+  was asked, never granted the screen and no video has flowed) waiting for the car. Every other session keeps the old two."""
+  if session.focused:
+    return "streaming"
+  if getattr(session, "focus_retry", False) and getattr(session, "waiting_for_focus", False):
+    return "waiting_for_focus"
+  return "suspended"
+
+
 STATE_LABELS = {
   "idle": "Off", "connecting_bluetooth": "Connecting to car", "discovering": "Finding Android Auto",
   "rfcomm": "Starting wireless setup", "wifi_start": "Waiting for car", "wifi_info": "Getting car Wi-Fi",
   "joining_wifi": "Joining car Wi-Fi", "connecting_tcp": "Connecting", "authenticating": "Authenticating",
   "negotiating": "Negotiating video", "streaming": "Projecting", "suspended": "Car showing its own screen",
+  "waiting_for_focus": "Waiting for the car to show Android Auto",
   "backoff": "Retrying", "stopping": "Stopping", "error": "Error",
   "waiting_for_usb": "Plug into the car's USB", "usb_accessory": "Starting USB",
   "waiting_for_ipad": "Open HeadunitPad on the iPad", "waiting_for_tablet": "Open Open Headunit on the tablet",
@@ -901,7 +912,7 @@ class Supervisor:
         self._set(error=f'Waiting for selected car: {error}'[:300])
     car_link = bool(car_device and car_device["connected"]) or now - self._car_seen_at < CAR_LINK_HOLD
     onroad = self._onroad()
-    linked = car_profiles.tuning(self.config)["stay_while_projecting"] and self._status.get("state") in ("streaming", "suspended")
+    linked = car_profiles.tuning(self.config)["stay_while_projecting"] and self._status.get("state") in ("streaming", "suspended", "waiting_for_focus")
     action = self.auto.decide(now, enabled=True, onroad=onroad, car_link=car_link, linked=linked,
                               ready=adapter_ready and bool(device and device["paired"]) and (not companion or car_link), running=running)
     self._apply_auto_action(now, action, onroad)
@@ -2323,7 +2334,7 @@ class Supervisor:
       for action in source.drain_controls():
         if action == NATIVE_FOCUS:
           session.request_native()
-      state = "streaming" if session.focused else "suspended"
+      state = projection_state(session)
       if self._status["state"] != state:
         self._set(state=state)
       if session.can_send():

@@ -7,7 +7,7 @@ from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 # Records which learner version the saved Honda gas/wind factors belong to (ns used /data/honda_learner_meta.json;
 # a separate file so ns's record cannot vouch for factors learned under star7's math).
 LEARNER_META_PATH = "/data/star7_honda_gas_learner.json"
-# Drive with Load's learned declutch (lockup) force per speed (opendbc/car/honda/bosch_coast.py DeclutchLearner)
+# Drive with Load's learned declutch (lockup) force per speed (opendbc/car/honda/bosch_dwl.py DeclutchLearner)
 DECLUTCH_MAP_PATH = "/data/honda_declutch_map.json"
 DRIVE_WITH_LOAD_FLAG = "/data/honda_drive_with_load"
 DRIVE_WITH_LOAD_PROFILES = ("narrow", "wide", "city")
@@ -102,8 +102,8 @@ class BoschLaunchTunePreference:
   def __init__(self, params, owner):
     self.enabled = _flag(params, "HondaBoschLaunchTune", False)
     owner.set_launch_tune(self.enabled)
-    # Drive with load (opendbc/car/honda/bosch_coast.py), test build: on while this file exists, applied at car start.
+    # Drive with load (opendbc/car/honda/bosch_dwl.py), test build: on while this file exists, applied at car start.
     # Its first word picks the highway band: empty or "narrow" (the default), "wide", or "city" (city band everywhere).
     self.drive_with_load, self.drive_with_load_profile = read_drive_with_load()
-    if hasattr(owner, "set_coast"):
-      owner.set_coast(self.drive_with_load, self.drive_with_load_profile)
+    if hasattr(owner, "set_dwl"):
+      owner.set_dwl(self.drive_with_load, self.drive_with_load_profile)

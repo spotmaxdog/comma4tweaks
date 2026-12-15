@@ -319,7 +319,7 @@ class CarState(CarStateBase):
       ret.brakePressed = (powertrain_data["BRAKE_PRESSED"] != 0) or self.brake_switch_active
 
     self.pcm_acc_active = cp.vl["POWERTRAIN_DATA"]["ACC_STATUS"] != 0
-    # engine rpm: Drive with Load reads the hybrid's lockup (direct drive) from rpm against road speed (bosch_coast.py)
+    # engine rpm: Drive with Load reads the hybrid's lockup (direct drive) from rpm against road speed (bosch_dwl.py)
     self.engine_rpm = float(cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"])
     ret.cruiseState.enabled = self.pcm_acc_active and not (self.keep_pcm_acc and not self.CP.passive)
     ret.cruiseState.available = bool(cp.vl[self.car_state_scm_msg]["MAIN_ON"])

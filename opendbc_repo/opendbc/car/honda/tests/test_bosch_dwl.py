@@ -1,11 +1,11 @@
-"""Drive with Load (bosch_coast.py): bands, modes, safety pass-through and the highway lockup trim.
+"""Drive with Load (bosch_dwl.py): bands, modes, safety pass-through and the highway lockup trim.
 
 Every case feeds a consistent plan: force = plan accel + hill + road load (flat unless a hill is given).
 """
 import numpy as np
 
-import opendbc.car.honda.bosch_coast as bc
-from opendbc.car.honda.bosch_coast import (CITY_BAND, GLIDE_GAS, HIGHWAY_PROFILES, MODE_GLIDE, MODE_LOAD, MODE_PASS,
+import opendbc.car.honda.bosch_dwl as bc
+from opendbc.car.honda.bosch_dwl import (CITY_BAND, GLIDE_GAS, HIGHWAY_PROFILES, MODE_GLIDE, MODE_LOAD, MODE_PASS,
                                            MODE_RECOVER, MPH, DriveWithLoad, band_for, load_cap, lockup_state)
 
 PID = bc.LongCtrlState.pid

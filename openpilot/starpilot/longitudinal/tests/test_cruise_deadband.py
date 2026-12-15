@@ -1,5 +1,5 @@
 """Planner cruise dead zone (cruise_deadband.py): band parity with the car side, ramps, ceilings."""
-from opendbc.car.honda.bosch_coast import MPH, RECOVER_END_TOL, SEEK_GAIN, SEEK_MAX, band_for, deadband_cruise_request
+from opendbc.car.honda.bosch_dwl import MPH, RECOVER_END_TOL, SEEK_GAIN, SEEK_MAX, band_for, deadband_cruise_request
 from openpilot.starpilot.longitudinal.cruise_deadband import RAMP_RATE, RECOVER_GAIN, CruiseDeadband
 
 DT = 0.05

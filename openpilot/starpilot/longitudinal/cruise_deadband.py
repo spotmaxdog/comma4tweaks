@@ -1,8 +1,8 @@
-"""Cruise speed dead zone for Drive with Load (opendbc/car/honda/bosch_coast.py): the planner's cruise speed error.
+"""Cruise speed dead zone for Drive with Load (opendbc/car/honda/bosch_dwl.py): the planner's cruise speed error.
 
 get_cruise_accel asks 1 m/s^2 per 1 m/s of speed error (route 00000005--252bea28c6: -1.02 * overspeed, residual
 +-0.03), so the plan crosses zero at every small drift and the car trades gas for brake around the set speed. With the
-dead zone the cruise candidate asks nothing inside the car controller's own speed band (bosch_coast.band_for: the city
+dead zone the cruise candidate asks nothing inside the car controller's own speed band (bosch_dwl.band_for: the city
 band, or above 55 mph set the highway band of the chosen profile), so the car holds its load and the speed drifts.
 Outside it the request is graduated, never a step:
 
@@ -19,7 +19,7 @@ Only the cruise candidate changes: the lead MPC, curve and speed-limit ceilings 
 and the planner still takes the lowest candidate, so any lead or curve braking passes through untouched and is never
 slowed by the ramp here.
 """
-from opendbc.car.honda.bosch_coast import (DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, RECOVER_END_TOL,
+from opendbc.car.honda.bosch_dwl import (DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, RECOVER_END_TOL,
                                            band_for, deadband_cruise_request)
 from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from opendbc.car.honda.values import CAR
@@ -30,7 +30,7 @@ from openpilot.starpilot.car.honda.longitudinal import DRIVE_WITH_LOAD_FLAG, rea
 # output to about 0.58 there. It ends RECOVER_END_TOL (0.5 mph) short of the set speed; the seek finishes from there.
 RECOVER_GAIN = 0.4
 # Above the band: 0.5 per m/s past the edge (0.5 m/s past asks -0.25), never deeper than 0.45 so the over-speed hold
-# stays regen. Shared with the car side (bosch_coast.py), which glides any plan within 0.1 of this ask and brakes
+# stays regen. Shared with the car side (bosch_dwl.py), which glides any plan within 0.1 of this ask and brakes
 # anything deeper. Leads and curves are other planner candidates and are not limited. Was 1.0 per m/s over the set.
 OVERSPEED_GAIN = DEADBAND_OVERSPEED_GAIN
 OVERSPEED_MAX_DECEL = DEADBAND_OVERSPEED_MAX_DECEL
@@ -61,7 +61,7 @@ class CruiseDeadband:
 
   def target(self, error: float, v_cruise: float) -> float:
     """The graduated request for this cruise error (v_set - v_ego), before the ramp: the shared
-    bosch_coast.deadband_cruise_request (seek under the set speed, 0 up to the band top, trim over it), and below the
+    bosch_dwl.deadband_cruise_request (seek under the set speed, 0 up to the band top, trim over it), and below the
     band the larger RECOVER push until RECOVER_END_TOL short of the set speed."""
     band = band_for(v_cruise, self.profile)
     if error > band.below:
@@ -81,7 +81,7 @@ class CruiseDeadband:
     if not (self.enabled and active and v_ego >= MIN_SPEED and v_cruise > 0.0) or ceiling:
       self.reset()
       return error
-    # the band and its error from the driver's set speed, as the car side (bosch_coast) sees it from hudControl.setSpeed:
+    # the band and its error from the driver's set speed, as the car side (bosch_dwl) sees it from hudControl.setSpeed:
     # a ceiling just inside CEILING_TOL would otherwise move the planner's band top under the car's and its over-band
     # trim past the car's cruise_only tolerance
     base = v_set if v_set is not None else v_cruise

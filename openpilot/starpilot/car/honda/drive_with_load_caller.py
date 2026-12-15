@@ -1,6 +1,6 @@
 """card hook for Drive with Load: hands the planner's plan source to the Honda controller before each apply.
 
-Drive with Load (opendbc/car/honda/bosch_coast.py) only reshapes a plan the cruise candidate made. A lead, the e2e model
+Drive with Load (opendbc/car/honda/bosch_dwl.py) only reshapes a plan the cruise candidate made. A lead, the e2e model
 (experimental mode), a stop or an unknown source take the stock gas/brake path unchanged: guessing the source from the
 plan's value let gentle lead and e2e slowdowns on descents get less braking than stock (review of commit d1395f2).
 The source comes from longitudinalPlan, subscribed by card only while the Drive with Load flag file exists; a missing,

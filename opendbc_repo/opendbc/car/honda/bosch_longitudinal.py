@@ -5,7 +5,7 @@ import numpy as np
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
-from opendbc.car.honda.bosch_coast import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
+from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad)
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
@@ -211,16 +211,16 @@ class BoschLongitudinal:
     # edged here, since update() runs every other frame and would miss half of the one-frame buttonEvents.
     self.resume_window = StandstillResumeWindow(2 * DT_CTRL) if self.creep_ff_enabled else None
     self.resume_button_prev = False
-    # Drive with load (bosch_coast.py): capped load in a speed band, zero load without regen. Bosch-A Accord only,
-    # off until set_coast
-    self.coast = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
-    self.coast_enabled = False
-    self.coast_mode = MODE_PASS
+    # Drive with load (bosch_dwl.py): capped load in a speed band, zero load without regen. Bosch-A Accord only,
+    # off until set_dwl
+    self.dwl = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
+    self.dwl_enabled = False
+    self.dwl_mode = MODE_PASS
     # The planner's plan source, handed in by card (openpilot/starpilot/car/honda/drive_with_load_caller.py) before each
     # apply. Drive with Load reshapes only a plan the cruise candidate made; anything else (lead, e2e, unknown) is stock.
     self.plan_source = None
     self.cruise_source_s = 0.0
-    self.coast_active = False
+    self.dwl_active = False
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -237,15 +237,15 @@ class BoschLongitudinal:
       self.launch_window_s = 0.0
       self.launch_move_s = None
 
-  def set_coast(self, enabled: bool, profile: str | None = DEFAULT_PROFILE):
+  def set_dwl(self, enabled: bool, profile: str | None = DEFAULT_PROFILE):
     """Apply the saved Drive with Load preference; only cars built with a DriveWithLoad can use it.
-    profile: the highway band (bosch_coast.HIGHWAY_PROFILES), or "city" for the city band at every speed."""
-    self.coast_enabled = bool(enabled and self.coast is not None)
-    if self.coast is not None:
-      self.coast.profile = profile
-      if not self.coast_enabled:
-        self.coast.reset()
-        self.coast_mode = MODE_PASS
+    profile: the highway band (bosch_dwl.HIGHWAY_PROFILES), or "city" for the city band at every speed."""
+    self.dwl_enabled = bool(enabled and self.dwl is not None)
+    if self.dwl is not None:
+      self.dwl.profile = profile
+      if not self.dwl_enabled:
+        self.dwl.reset()
+        self.dwl_mode = MODE_PASS
 
   def set_plan_source(self, source: str | None):
     self.plan_source = source
@@ -339,30 +339,30 @@ class BoschLongitudinal:
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
     brakes_allowed = True
-    if self.coast_enabled:
+    if self.dwl_enabled:
       # a driver press counts as inactive, so the mode resets instead of resuming where it left off
       # only a cruise-sourced plan: a lead, the e2e model or an unknown source runs the stock path unchanged. The mode
       # engages after CRUISE_SOURCE_DWELL_S of cruise (in experimental mode min() can alternate cruise/e2e frame to
       # frame) and drops on the first frame of anything else
       self.cruise_source_s = self.cruise_source_s + 2 * DT_CTRL if self.plan_source == "cruise" else 0.0
-      self.coast_active = bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
+      self.dwl_active = bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
                                self.cruise_source_s >= CRUISE_SOURCE_DWELL_S)
-      coast_target, brakes_allowed = self.coast.update(
-        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed, self.coast_active,
+      dwl_target, brakes_allowed = self.dwl.update(
+        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed, self.dwl_active,
         actuators.longControlState,
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))
-      self.coast_mode = self.coast.mode
-      if coast_target != gas_pedal_force:
+      self.dwl_mode = self.dwl.mode
+      if dwl_target != gas_pedal_force:
         if not brakes_allowed:
           # ACCEL_COMMAND (and the learner's plan) becomes the accel the force target implies: plan - aEgo stays a fair
           # gas error. On a brake frame it stays the plan's: the ACC brakes to it, and only the brake edge sees the target
-          self.accel += coast_target - gas_pedal_force
-        gas_pedal_force = coast_target
+          self.accel += dwl_target - gas_pedal_force
+        gas_pedal_force = dwl_target
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       # GLIDE sends a fixed gas, not the lookup's: plan - aEgo there says nothing about the gas factor
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open and
-          self.coast_mode != MODE_GLIDE):
+          self.dwl_mode != MODE_GLIDE):
         # the learner sees the command and force without the creep feedforward (creep_ff is 0 on every other car)
         learn_force = gas_pedal_force - self.creep_ff
         gas_error = self.accel - self.creep_ff - CS.out.aEgo
@@ -398,15 +398,15 @@ class BoschLongitudinal:
     gas_lookup_input = gas_pedal_force * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
-    if self.coast_mode == MODE_GLIDE:
+    if self.dwl_mode == MODE_GLIDE:
       # zero motor torque: the fixed glide gas, reached at GLIDE_GAS_RAMP from wherever the gas was for a cruise glide
       # (drift, downhill); at once for a real slowdown (a lead or curve gentler than the brake), which a ramp from the
       # cruise gas would answer with up to 1.8 s of push
-      if self.coast.fast_glide:
+      if self.dwl.fast_glide:
         self.gas = min(GLIDE_GAS, self.gas) if self.gas >= 0.0 else GLIDE_GAS
       else:
         self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
-    elif self.coast_mode == MODE_LOAD:
+    elif self.dwl_mode == MODE_LOAD:
       # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
       self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)
     stopping = actuators.longControlState == LongCtrlState.stopping
@@ -415,13 +415,13 @@ class BoschLongitudinal:
     if self.creep_ff_enabled and self.brake_edge is not None:
       self._limit_creep_ff_edge(gas_pedal_force - self.creep_ff, target, stopping, was_braking)
     self.bosch_last_gas = self.gas
-    if self.coast_enabled:
+    if self.dwl_enabled:
       # the declutch learner sees the force the gas actually asks for (after the ramps), not the mode's target
       if self.bosch_braking:
         commanded = gas_pedal_force
       else:
         commanded = float(np.interp(self.gas, self.params.BOSCH_GAS_LOOKUP_V, self.params.BOSCH_GAS_LOOKUP_BP)) / max(launch_factor, 0.1)
-      self.coast.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None), self.coast_active,
+      self.dwl.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None), self.dwl_active,
                                    road_load=wind_brake_mps2 * self.bosch_wind_factor)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

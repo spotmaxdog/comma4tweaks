@@ -16,6 +16,9 @@ OPEN_SENSORS = "open_sensors"              # open the car-data channel (driving 
 OPEN_VENDOR = "open_vendor"                # open the car's vendor channel; nothing is sent on it
 REQUEST_BT_PAIRING = "request_bt_pairing"  # send the Bluetooth pairing request with this comma's own address
 UNACKED_VIDEO = "unacked_video"            # send video without waiting for acknowledgments; the car's pings show it is there
+# Whole-behavior actions, used only by identity fixes (HONDA_TVA_PHONE), never by a trial ladder:
+PHONE_SERVICES = "phone_services"          # sensors (driving status, night), Bluetooth plus the pairing request, vendor channel read-only
+RETRY_FOCUS = "retry_focus"                # ask for the screen again, a few times, when the car answers "native"
 ACTIONS = (OPEN_BLUETOOTH, OPEN_PHONE_STATUS, OPEN_SENSORS, OPEN_VENDOR, REQUEST_BT_PAIRING, UNACKED_VIDEO)
 
 # ServiceDiscoveryResponse field numbers (JSON turns them into strings).
@@ -62,6 +65,23 @@ class ManualFix:
 
 GM_PAIRING = ManualFix("gm_wireless_pairing", "GM wireless Bluetooth pairing",
                        "Try this if your GM head unit disconnects shortly after wireless projection starts.", GM_PAIRING_ACTIONS)
+
+
+@dataclass(frozen=True)
+class IdentityFix(ManualFix):
+  """A fix for one head-unit model, chosen by what the car says it is. No toggle; config key `switch` set to false turns it off."""
+  match: tuple[tuple[str, str], ...] = ()
+  transports: tuple[str, ...] = (WIRED,)
+  switch: str = ""
+
+
+# 2018 Honda Accord head unit (39540-TWA-A91): session 000001 of 2026-12-14 answered video focus "native" to the screen request and
+# never granted it, with no car-data, Bluetooth or vendor channel opened (the default profile opens none). A phone opens them first.
+HONDA_TVA_PHONE = IdentityFix("honda_tva_phone_services", "Honda tva head unit: act like a phone before the screen request",
+                              "Open car data and Bluetooth (with the pairing request) and the vendor channel (read-only) before asking for the screen; "
+                              "ask again a few times if the car answers native.", (PHONE_SERVICES, RETRY_FOCUS),
+                              match=(("car_make", "Honda"), ("car_model", "tva")), switch="honda_tva_phone_services")
+IDENTITY_FIXES: tuple[IdentityFix, ...] = (HONDA_TVA_PHONE,)
 
 
 RULES: tuple[Rule, ...] = (
@@ -176,6 +196,11 @@ def near_miss(rule: Rule, labels: dict[str, str]) -> bool:
                                             for key in ("car_make", "car_model", "head_unit_make", "head_unit_model")))
 
 
+def identity_matches(fix: IdentityFix, labels: dict[str, str]) -> bool:
+  """Every named label equals the fix's text as a whole (case-insensitive); a missing label never matches."""
+  return bool(fix.match) and all(labels.get(key, "").strip().casefold() == value.casefold() for key, value in fix.match)
+
+
 @dataclass(frozen=True)
 class Selection:
   rule: Rule | ManualFix
@@ -220,6 +245,9 @@ def select(config: dict, labels: dict[str, str], transport: str, quirks: QuirkSt
   if (transport == WIRELESS and labels.get("car_make", "").strip().casefold() in GM_MAKES and
       _opted_in(config, GM_PAIRING.id)):
     return Selection(GM_PAIRING, len(GM_PAIRING.ladder), GM_PAIRING.ladder, quirks.generation)
+  for fix in IDENTITY_FIXES:
+    if identity_matches(fix, labels) and transport in fix.transports and config.get(fix.switch, True) is not False:
+      return Selection(fix, len(fix.ladder), fix.ladder, quirks.generation)
   return None
 
 

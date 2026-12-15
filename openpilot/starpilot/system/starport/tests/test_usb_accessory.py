@@ -584,3 +584,147 @@ def test_usb_device_echo_log_preserves_session_log(tmp_path, capsys):
   assert original.recent[-1]["count"] == 3
   records = [json.loads(line) for path in tmp_path.glob("session-*.jsonl") for line in path.read_text().splitlines()]
   assert records == list(original.recent)
+
+
+# --- soft replug in the supervisor wait --------------------------------------
+def _replug_sup(tmp_path, monkeypatch, mode="auto", onroad=True):
+  from openpilot.starpilot.system.starport import identity as identity_store, supervisor as supervisor_module
+  monkeypatch.setattr(identity_store, "CONFIG_PATH", tmp_path / "config.json")
+  monkeypatch.setattr(identity_store, "LOG_DIR", tmp_path / "logs")
+  sup = supervisor_module.Supervisor(synthetic=True)
+  sup.config["usb_soft_replug"] = mode
+  sup._onroad = lambda: onroad
+  return sup
+
+
+class FakeGadget:
+  def __init__(self, state="DISCONNECTED", fail=False):
+    self.state, self.fail, self.replugs = state, fail, 0
+  def connection_state(self): return self.state
+  def replug(self):
+    if self.fail:
+      raise RuntimeError("busy")
+    self.replugs += 1
+
+
+def _events(sup, name):
+  return [r for r in sup.log.recent if r["event"] == name]
+
+
+def test_watch_replugs_after_streaming_loss_and_logs(tmp_path, monkeypatch):
+  import time
+  from openpilot.starpilot.system.starport import auto_connect as ac
+  sup = _replug_sup(tmp_path, monkeypatch)
+  gadget = FakeGadget()
+  watch = sup._make_usb_watch(gadget)
+  sup._replug.arm()
+  sup._replug.idle_since -= 11
+  watch(None)
+  assert gadget.replugs == 1
+  record = _events(sup, "usb_soft_replug")[0]
+  assert record["attempt"] == 1 and record["reason"] == "armed_after_streaming_loss" and "waited_s" in record
+  watch(None)
+  assert gadget.replugs == 1  # backoff: not again straight away
+
+
+def test_watch_never_replugs_when_unarmed_or_car_gone_or_failure_is_bounded(tmp_path, monkeypatch):
+  sup = _replug_sup(tmp_path, monkeypatch)
+  gadget = FakeGadget()
+  watch = sup._make_usb_watch(gadget)
+  sup._replug.idle_since -= 1000
+  watch(None)
+  assert gadget.replugs == 0                     # default: not armed
+  sup._replug.arm()
+  sup._onroad = lambda: False
+  watch(None)
+  assert gadget.replugs == 0                     # car gone
+  sup._onroad = lambda: True
+  sup.config["usb_soft_replug"] = "off"
+  watch(None)
+  assert gadget.replugs == 0
+  sup.config["usb_soft_replug"] = "auto"
+  failing = FakeGadget(fail=True)
+  watch = sup._make_usb_watch(failing)
+  sup._replug.idle_since -= 1000
+  watch(None)
+  assert _events(sup, "usb_soft_replug_failed") and sup._replug.count == 1  # a failure still uses up an attempt
+
+
+def test_wait_loop_calls_watch_and_heartbeat_reports_last_state(tmp_path, monkeypatch):
+  sup = _replug_sup(tmp_path, monkeypatch)
+  gadget = FakeGadget()
+  watch = sup._make_usb_watch(gadget)
+  sup._replug._next_beat = 0.0
+  assert sup._await_accessory_start(ScriptedListener([(0, DISCONNECTED), (0.1, START)]), fallback=False, watch=watch) is False
+  beat = _events(sup, "usb_wait_heartbeat")[0]
+  assert beat["last_usb_state"] in ("", "DISCONNECTED") and beat["replugs"] == 0 and beat["onroad"] is True
+
+
+def test_gadget_replug_cycles_udc(tmp_path, monkeypatch):
+  configfs, adb, calls, run = fake_configfs(tmp_path)
+  gadget = usb.AccessoryGadget(lambda *a, **k: None, configfs=configfs, run=run, adb_wanted=lambda: None)
+  gadget.root = configfs / "usb_gadget" / usb.GADGET_NAME
+  gadget.root.mkdir(parents=True, exist_ok=True)
+  (gadget.root / "UDC").write_text("a600000.dwc3\n")
+  seen = []
+  real = gadget._write
+  monkeypatch.setattr(gadget, "_write", lambda path, value: (seen.append(value), real(path, value))[1])
+  gadget.replug(hold=0)
+  assert seen == ["", "a600000.dwc3"]
+  gadget.root = None
+  with pytest.raises(RuntimeError):
+    gadget.replug(hold=0)
+
+
+def _bound_gadget(tmp_path):
+  configfs, adb, calls, run = fake_configfs(tmp_path)
+  events = []
+  gadget = usb.AccessoryGadget(lambda name, **k: events.append(name), configfs=configfs, run=run, adb_wanted=lambda: None)
+  gadget.root = configfs / "usb_gadget" / usb.GADGET_NAME
+  gadget.root.mkdir(parents=True, exist_ok=True)
+  (gadget.root / "UDC").write_text("a600000.dwc3\n")
+  return gadget, events
+
+
+def test_gadget_replug_retries_rebind_and_is_bounded(tmp_path, monkeypatch):
+  monkeypatch.setattr(usb, "REBIND_RETRY_SECONDS", 0)
+  gadget, events = _bound_gadget(tmp_path)
+  real, fails = gadget._write, [2]
+  def flaky(path, value):
+    if value and fails[0] > 0:
+      fails[0] -= 1
+      raise OSError("busy")
+    return real(path, value)
+  monkeypatch.setattr(gadget, "_write", flaky)
+  gadget.replug(hold=0)
+  assert (gadget.root / "UDC").read_text().strip() == "a600000.dwc3" and "usb_replug_rebind_retried" in events
+  fails[0] = 99
+  (gadget.root / "UDC").write_text("a600000.dwc3\n")
+  with pytest.raises(RuntimeError):
+    gadget.replug(hold=0)
+  assert "usb_replug_rebind_failed" in events
+
+
+def test_watch_hook_fault_does_not_end_wait_and_powered_replugs(tmp_path, monkeypatch):
+  sup = _replug_sup(tmp_path, monkeypatch)
+  gadget = FakeGadget("CONNECTED")
+  gadget.udc_state = lambda: "powered"
+  watch = sup._make_usb_watch(gadget)
+  sup._replug.arm()
+  sup._replug.idle_since -= 11
+  watch(None)
+  assert gadget.replugs == 1
+  sup._onroad = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+  watch(None)  # swallowed
+  assert _events(sup, "usb_watch_error")
+
+
+def test_arming_only_for_honda_tva_in_auto_and_cleared_on_video(tmp_path, monkeypatch):
+  from openpilot.starpilot.system.starport import auto_connect as ac
+  sup = _replug_sup(tmp_path, monkeypatch)
+  assert not ac.auto_identity(sup._hu_labels)
+  sup._hu_labels = {"car_make": "Honda", "car_model": "tva"}
+  assert ac.auto_identity(sup._hu_labels)
+  sup._replug.arm()
+  sup._replug.disarm()
+  assert not sup._replug.armed

@@ -447,3 +447,81 @@ def test_car_ending_projection_still_gets_its_full_pause(identity, tmp_path, mon
   starts, waits = _wireless_backoff_harness(sup, monkeypatch, PeerRequestedStop("Head unit ended projection"))
   sup._run(1)
   assert waits[0] == supervisor.PEER_STOP_RETRY_SECONDS
+
+
+# --- soft replug ------------------------------------------------------------
+from openpilot.starpilot.system.starport import auto_connect as ac  # noqa: E402
+
+
+def _poll(policy, now, mode="auto", onroad=True, state="DISCONNECTED"):
+  due = policy.poll(now, mode=mode, onroad=onroad, gadget_state=state)
+  return due if due and due[0] == "replug" else None   # heartbeats are covered separately
+
+
+def test_replug_off_by_default_until_armed_and_never_for_off_mode():
+  policy = ac.SoftReplugPolicy()
+  policy.begin_wait(0.0)
+  assert _poll(policy, 500.0) is None            # auto, not armed
+  policy.arm()
+  assert _poll(policy, 500.0, mode="off") is None
+  assert _poll(policy, 500.0, mode="bogus")[0] == "replug"  # unknown value falls back to auto
+
+
+def test_replug_backoff_cap_and_guards():
+  policy = ac.SoftReplugPolicy()
+  policy.arm()
+  policy.begin_wait(0.0)
+  assert _poll(policy, 9.0) is None
+  assert _poll(policy, 10.0, onroad=False) is None        # car gone
+  assert _poll(policy, 10.0, state="CONFIGURED") is None  # head unit is enumerating us
+  assert _poll(policy, 10.0)[1]["attempt"] == 1
+  assert _poll(policy, 39.0) is None
+  assert _poll(policy, 40.0)[1]["attempt"] == 2
+  assert _poll(policy, 130.0)[1]["attempt"] == 3
+  assert _poll(policy, 220.0)[1]["attempt"] == 4
+  assert _poll(policy, 10000.0) is None  # capped: no fifth replug
+  assert policy.count == ac.REPLUG_CAP
+  policy.new_drive()
+  assert not policy.armed and policy.count == 0
+
+
+def test_usb_activity_restarts_silence_and_on_mode_waits_longer():
+  policy = ac.SoftReplugPolicy()
+  policy.begin_wait(0.0)
+  assert _poll(policy, 44.0, mode="on") is None
+  policy.note_state(44.0, "DISCONNECTED")
+  assert _poll(policy, 80.0, mode="on") is None
+  assert _poll(policy, 89.0, mode="on")[1]["reason"] == "silent_wait"
+
+
+def test_heartbeat_is_bounded():
+  policy = ac.SoftReplugPolicy()
+  policy.begin_wait(0.0)
+  beats = [t for t in range(0, 100 * 60, 30) if (r := policy.poll(float(t), mode="off", onroad=True, gadget_state="")) and r[0] == "heartbeat"]
+  assert len(beats) == ac.HEARTBEAT_CAP
+
+
+def test_replug_powered_state_is_eligible_but_enumeration_is_not():
+  policy = ac.SoftReplugPolicy()
+  policy.arm()
+  for raw in ("default", "addressed", "configured"):
+    due = policy.poll(500.0, mode="auto", onroad=True, gadget_state="CONNECTED", raw_state=raw)
+    assert due is None or due[0] == "heartbeat"
+  due = policy.poll(500.0, mode="auto", onroad=True, gadget_state="CONNECTED", raw_state="powered")
+  assert due and due[0] == "replug"
+  # coarse state only (no raw): still conservative
+  policy = ac.SoftReplugPolicy()
+  policy.arm()
+  due = policy.poll(500.0, mode="auto", onroad=True, gadget_state="CONNECTED")
+  assert due is None or due[0] == "heartbeat"
+
+
+def test_replug_disarm_and_identity_gate():
+  policy = ac.SoftReplugPolicy()
+  policy.arm()
+  policy.disarm()
+  assert _poll(policy, 500.0) is None
+  assert ac.auto_identity({"car_make": "Honda", "car_model": "tva"})
+  assert not ac.auto_identity({"car_make": "Honda", "car_model": "other"})
+  assert not ac.auto_identity({"car_make": "GM", "car_model": "tva"})
+  assert not ac.auto_identity({})

@@ -67,10 +67,11 @@ SENSOR_CHANNEL, BLUETOOTH_CHANNEL = 7, 8
 
 
 PHONE_STATUS_CHANNEL, VENDOR_CHANNEL = 9, 10
+HONDA_TVA_IDENTITY = {2: "Honda", 3: "tva", 4: "2018", 7: "HONDA/01", 8: "39540-TWA-A91*", 10: "18AA-2186-001"}
 BOLT_IDENTITY = {2: "Chevrolet", 3: "myChevrolet", 4: "2021", 7: "Chevrolet", 8: "myChevrolet", 10: "W28E-V155.3.8-MIHS21A-107"}
 
 
-def discovery_response(video_channel: int = 3, input_channel: int = 1, *, phone_services: bool = False, bolt: bool = False) -> bytes:
+def discovery_response(video_channel: int = 3, input_channel: int = 1, *, phone_services: bool = False, bolt: bool = False, honda: bool = False) -> bytes:
   """``phone_services`` adds the car-data and Bluetooth channels (sensor types one per entry, pairing method packed)."""
   av = field(1, 3) + field(4, video_config(1)) + field(4, video_config(2, 0, 240))
   video = field(1, video_channel) + field(3, av)
@@ -81,12 +82,12 @@ def discovery_response(video_channel: int = 3, input_channel: int = 1, *, phone_
     sensors = b"".join(field(1, field(1, kind)) for kind in (1, 3, 7, 8, 10, 13, 21))
     extra = (field(1, field(1, SENSOR_CHANNEL) + field(2, sensors)) +
              field(1, field(1, BLUETOOTH_CHANNEL) + field(6, field(1, "F8:36:9B:0A:7D:C8") + field(2, bytes([2])))))
-  if bolt:
+  if bolt or honda:
     sensors = b"".join(field(1, field(1, kind)) for kind in (1, 3, 7, 8, 10, 13, 21))
     bluetooth = field(1, BLUETOOTH_CHANNEL) + field(6, field(1, "F8:36:9B:0A:7D:C8") + field(2, bytes([2])))
     extra += (field(1, field(1, SENSOR_CHANNEL) + field(2, sensors)) + field(1, bluetooth) +
               field(1, field(1, PHONE_STATUS_CHANNEL) + field(10, field(1, 1))) + field(1, field(1, VENDOR_CHANNEL) + field(12, field(1, 1))))
-    return field(1, video) + field(1, audio) + field(1, touch) + extra + b"".join(field(n, v) for n, v in BOLT_IDENTITY.items())
+    return field(1, video) + field(1, audio) + field(1, touch) + extra + b"".join(field(n, v) for n, v in (HONDA_TVA_IDENTITY if honda else BOLT_IDENTITY).items())
   return field(1, video) + field(1, audio) + field(1, touch) + extra + field(2, "Honda") + field(3, "Civic")
 
 
@@ -98,9 +99,16 @@ class FakeHeadUnit:
                connect_to: tuple[str, int] | None = None, ack_fragments: bool = False,
                phone_services: bool = False, bolt: bool = False, silent_discovery: bool = False, withhold_focus: bool = False,
                grant_focus_after_s: float | None = None, hang_up_after_s: float | None = None,
-               hang_up_unless: frozenset[int] = frozenset()):
+               hang_up_unless: frozenset[int] = frozenset(), honda: bool = False, native_replies: int = 0,
+               drop_on_focus_request: int | None = None, vendor_greeting: bytes | None = None):
+    self.honda = honda  # the 2018 Honda Accord "tva" head unit: car data, Bluetooth, phone status and vendor channels, Honda identity
+    self.native_replies = native_replies  # answer this many projected requests with "native" (focus 2, not unsolicited) before granting
+    self.native_sent = 0
+    self.drop_on_focus_request = drop_on_focus_request  # close the connection on this projected request (1-based)
+    self.vendor_greeting = vendor_greeting  # sent on the vendor channel right after the phone opens it
+    self.vendor_received: list[tuple[int, bytes]] = []  # anything the phone sends on the vendor channel after opening it
     self.phone_services = phone_services
-    self.bolt = bolt
+    self.bolt = bolt or honda
     self.silent_discovery = silent_discovery  # never answer service discovery
     self.withhold_focus = withhold_focus  # never grant focus, whatever the phone asks
     self.grant_focus_after_s = grant_focus_after_s  # grant it this long after the phone asks (a driver-selected grant)
@@ -271,7 +279,7 @@ class FakeHeadUnit:
         self.discovery_requests.append(data)
         self.device_name = one(fields, 4, b"").decode()
         if not self.silent_discovery:
-          self._send(0, 6, discovery_response(phone_services=self.phone_services, bolt=self.bolt))
+          self._send(0, 6, discovery_response(phone_services=self.phone_services, bolt=self.bolt and not self.honda, honda=self.honda))
       elif channel == 0 and kind == 11:
         self._send(0, 12, data)
       elif channel == 0 and kind == 15:
@@ -281,6 +289,10 @@ class FakeHeadUnit:
       elif kind == 7:
         self.opened.append(channel)
         self._send(channel, 8, field(1, 0), control=True)
+        if self.vendor_greeting is not None and channel == VENDOR_CHANNEL:
+          self._send(VENDOR_CHANNEL, 0x0400, self.vendor_greeting)
+      elif self.honda and channel == VENDOR_CHANNEL:
+        self.vendor_received.append((kind, data))
       elif (self.phone_services or self.bolt) and channel == SENSOR_CHANNEL and kind == 0x8001:
         self.sensor_requests.append(int(one(fields, 1, 0) or 0))
         self._send(SENSOR_CHANNEL, 0x8002, field(1, 0))
@@ -300,7 +312,13 @@ class FakeHeadUnit:
         reason = int(one(fields, 3, 0) or 0)
         self.focus_requests.append((requested, reason))
         self.focus_request_bodies.append(data)
-        if requested == 1 and not focused and self.withhold_focus:
+        if requested == 1 and self.drop_on_focus_request == len([r for r in self.focus_requests if r[0] == 1]):
+          self.sock.close() if self.sock is not None else None
+          return
+        if requested == 1 and not focused and self.native_sent < self.native_replies:
+          self.native_sent += 1
+          self._send(3, 0x8008, field(1, 2) + field(2, 0))
+        elif requested == 1 and not focused and self.withhold_focus:
           pass
         elif requested == 1 and not focused and self.grant_focus_after_s is not None:
           self._grant_at = time.monotonic() + self.grant_focus_after_s

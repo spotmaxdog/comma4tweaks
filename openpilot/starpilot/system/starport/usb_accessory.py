@@ -66,6 +66,9 @@ MAX_SPEED = "high-speed"               # head units are USB 2.0 hosts
 READ_SIZE = 16384  # f_accessory's bulk buffer; a read must cover a whole transfer
 MAX_EMPTY_READS = 64
 NETLINK_KOBJECT_UEVENT = 15
+REBIND_TRIES = 4                 # soft replug: bounded rebind attempts after the detach
+REBIND_RETRY_SECONDS = 0.5
+REPLUG_HOLD_SECONDS = 1.5  # soft replug: how long the controller stays detached
 UDC_SETTLE_SECONDS = 0.5  # allow the host to observe detach before descriptors/controller ownership change
 OPEN_BUSY_WAIT = 5.0  # /dev/usb_accessory stays busy until the previous session's descriptor is released
 # f_accessory's ACCESSORY_GET_STRING_* ioctls: _IOW('M', n, char[256]) for n = 1..6 in this order.
@@ -378,6 +381,37 @@ class AccessoryGadget:
     if self.root is not None and self._read(self.root / "UDC"):
       self._write(self.root / "UDC", "")
       time.sleep(UDC_SETTLE_SECONDS)
+
+  def udc_state(self) -> str:
+    """The controller's raw state ("powered", "default", "configured", "not attached", ...); "" when unreadable."""
+    return self._read(Path("/sys/class/udc") / self.udc / "state")
+
+  def replug(self, hold: float = REPLUG_HOLD_SECONDS) -> None:
+    """Drop the pull-up for ``hold`` seconds and attach again with the same descriptors, so the car sees a new plug-in.
+
+    The rebind always runs, and is retried a bounded number of times: leaving the gadget unbound would be worse than no replug."""
+    if self.root is None or not self._read(self.root / "UDC"):
+      raise RuntimeError("the gadget is not bound")
+    try:
+      self.detach()
+      time.sleep(hold)
+    finally:
+      self._rebind()
+
+  def _rebind(self) -> None:
+    last: Exception | None = None
+    for attempt in range(1, REBIND_TRIES + 1):
+      try:
+        self._write(self.root / "UDC", self.udc)
+        if attempt > 1:
+          self.log("usb_replug_rebind_retried", attempts=attempt)
+        return
+      except Exception as error:
+        last = error
+        if attempt < REBIND_TRIES:
+          time.sleep(REBIND_RETRY_SECONDS)
+    self.log("usb_replug_rebind_failed", error=str(last)[:120], attempts=REBIND_TRIES)
+    raise RuntimeError(f"could not rebind the gadget: {last}")
 
   def _give_back(self, base: Path) -> Path | None:
     """The gadget to rebind: the one we released, unless the ADB setting changed meanwhile.

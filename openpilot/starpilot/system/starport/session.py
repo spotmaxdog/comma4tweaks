@@ -124,6 +124,10 @@ VENDOR_EXTENSION_PROBE_FLAG = "/data/starport/probe_vendor_extension"
 VENDOR_TUNNEL_KIND = 0x5350  # 'SP' prefix for aaroad VendorTunnel frames on the raw vendor channel
 VENDOR_TUNNEL_BURST = 8
 VENDOR_TUNNEL_BULK_BURST = 2
+# Car answered video focus "native" to our screen request: ask again, bounded (head-unit fix "retry_focus" only).
+FOCUS_RETRY_DELAYS = (2.0, 5.0, 10.0, 15.0)  # seconds after each native answer: retries land ~2, 7, 17 and 32 s after the first request
+FOCUS_RETRY_DRIVE_WINDOW = 600.0             # and at most FOCUS_RETRY_DRIVE_MAX retries across all sessions in this window (a reconnect loop)
+FOCUS_RETRY_DRIVE_MAX = 12
 SHUTDOWN_REASONS = {1: "user_selection", 2: "device_switch", 3: "not_supported", 4: "not_currently_supported", 5: "probe_supported"}
 
 
@@ -135,6 +139,25 @@ CAR_CERT_ALERTS = frozenset({"SSLV3_ALERT_CERTIFICATE_UNKNOWN", "SSLV3_ALERT_BAD
 
 def next_tls_style(style: str) -> str:
   return TLS_STYLES[(TLS_STYLES.index(style) + 1) % len(TLS_STYLES)]
+
+
+class FocusRetryBudget:
+  """Caps screen re-requests across reconnects so a head unit that keeps saying native is asked a bounded number of times."""
+
+  def __init__(self, limit: int = FOCUS_RETRY_DRIVE_MAX, window: float = FOCUS_RETRY_DRIVE_WINDOW):
+    self.limit, self.window = limit, window
+    self.times: deque[float] = deque()
+
+  def take(self, now: float) -> bool:
+    while self.times and now - self.times[0] > self.window:
+      self.times.popleft()
+    if len(self.times) >= self.limit:
+      return False
+    self.times.append(now)
+    return True
+
+
+FOCUS_RETRY_BUDGET = FocusRetryBudget()
 
 
 class AuthenticationRejected(ValueError):
@@ -755,6 +778,20 @@ class ProjectionSession(Session):
   unacked_started_at: float | None = None  # when the first frame of an unacknowledged stream was sent
   unacked_ack_seen = False
 
+  # Head-unit fix state (class defaults: tests build sessions without __init__). Off unless a fix action turns it on.
+  focus_retry = False  # "retry_focus": ask for the screen again when the car answers native
+  focus_retry_delays: tuple[float, ...] = FOCUS_RETRY_DELAYS
+  focus_retry_budget = FOCUS_RETRY_BUDGET
+  focus_retry_due: float | None = None
+  focus_retries = 0
+  focus_first_requested_at: float | None = None
+  focus_native_answers = 0
+  focus_retry_ended = False
+  vendor_readonly = False  # the vendor channel was opened for a probe: nothing is ever sent on it
+  vendor_open_status: int | None = None
+  vendor_summarized = False
+  phone_services_applied = False
+
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
     self.frame_fragments: deque[int] = deque()
@@ -839,8 +876,26 @@ class ProjectionSession(Session):
       self.open_phone_services()
     if self.fix_actions:
       self.run_fix_actions()
+    if self.sensor_channel is None and self.bluetooth_channel is None:
+      self._report_phone_services_skipped()
     self.request_projection()
     return self.mode
+
+  def _report_phone_services_skipped(self) -> None:
+    """Log-only: say why the car got no car-data or Bluetooth channel before the screen request, and what it offered."""
+    if self.connect_handsfree is not None:
+      reason = "wired_handsfree_unavailable"
+    elif self.phone_services:
+      reason = "channels_not_offered_or_refused"
+    elif self.on_discovered is None:
+      reason = "no_fix_selection"
+    elif not self.fix_actions:
+      reason = "no_fix_for_this_head_unit"
+    else:
+      reason = "fix_has_no_phone_services"
+    offered = {"sensors": any("sensors" in ch for ch in self.channels), "bluetooth": any("bluetooth" in ch for ch in self.channels),
+               "vendor_extension": any("vendor_extension" in ch for ch in self.channels)}
+    self.event("phone_services_skipped", reason=reason, offered=offered)
 
   def open_video(self) -> None:
     mode = self.mode
@@ -914,10 +969,12 @@ class ProjectionSession(Session):
     self._open_bluetooth(pair=True)
     self._probe_vendor_extension()  # the aaroad tunnel for hu_feed, only when a feed is attached or the probe flag is set
 
-  def _probe_vendor_extension(self) -> None:
-    """Open the head unit's vendor extension channel for the aaroad tunnel (or diagnostic probe)."""
-    hu_feed = getattr(self, "hu_feed", None)
-    probing = os.path.exists(VENDOR_EXTENSION_PROBE_FLAG)
+  def _probe_vendor_extension(self, *, read_only: bool = False) -> None:
+    """Open the head unit's vendor extension channel for the aaroad tunnel (or diagnostic probe).
+
+    read_only (the Honda tva fix): open the channel and log, never attach the tunnel and never send on it."""
+    hu_feed = None if read_only else getattr(self, "hu_feed", None)
+    probing = read_only or os.path.exists(VENDOR_EXTENSION_PROBE_FLAG)
     if hu_feed is None and not probing:
       return
     vendor = next((ch for ch in self.channels if "vendor_extension" in ch), None)
@@ -929,10 +986,12 @@ class ProjectionSession(Session):
       self.send(vendor["id"], MSG_CHANNEL_OPEN_REQUEST, field(1, 0) + field(2, vendor["id"]), control=True)
       opened = parse_fields(self.wait_for(vendor["id"], MSG_CHANNEL_OPEN_RESPONSE, timeout=3.0))
       status = signed(one(opened, 1, 0))
+      self.vendor_open_status = status
       self.event("vendor_extension_open_response", channel=vendor["id"], status=status,
-                 service=vendor["vendor_extension"].get("name", ""), response=describe_fields(opened))
+                 service=vendor["vendor_extension"].get("name", ""), response=describe_fields(opened), read_only=read_only)
       if status == 0:
         self.vendor_channel = vendor["id"]
+        self.vendor_readonly = read_only
         if hu_feed is not None:
           hu_feed.attach_aa()
     except (TimeoutError, ValueError) as error:
@@ -941,7 +1000,7 @@ class ProjectionSession(Session):
   def service_vendor(self) -> None:
     """Non-blocking: drain queued hu_feed datagrams onto the raw vendor extension channel."""
     hu_feed = getattr(self, "hu_feed", None)
-    if self.vendor_channel is None or hu_feed is None:
+    if self.vendor_channel is None or hu_feed is None or self.vendor_readonly:
       return
     bulk_limit = VENDOR_TUNNEL_BULK_BURST if self.can_send() else 0
     for payload in hu_feed.drain_aa(VENDOR_TUNNEL_BURST, bulk_limit=bulk_limit):
@@ -1000,13 +1059,37 @@ class ProjectionSession(Session):
       elif action == "unacked_video":
         self.unacked_video = done = True
       elif action == "request_bt_pairing":
-        if not self.phone_address and self.own_address is not None:
-          self.phone_address = self.own_address()
-        if self.bluetooth_channel is not None and self.phone_address:
-          bluetooth = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {})
-          self._send_pairing_request((bluetooth.get("bluetooth") or {}).get("pairing_methods") or [])
-          done = True
+        done = self._request_own_pairing()
+      elif action == "phone_services":
+        done = self._open_phone_services_for_fix()
+      elif action == "retry_focus":
+        self.focus_retry = done = True
       self.event("fix_action", action=action, done=done)
+
+  def _request_own_pairing(self) -> bool:
+    """Send the Bluetooth pairing request with this comma's own address, if the channel is open and the address is known."""
+    if not self.phone_address and self.own_address is not None:
+      self.phone_address = self.own_address()
+    if self.bluetooth_channel is None or not self.phone_address:
+      return False
+    bluetooth = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {})
+    self._send_pairing_request((bluetooth.get("bluetooth") or {}).get("pairing_methods") or [])
+    return True
+
+  def _open_phone_services_for_fix(self) -> bool:
+    """What a phone does before asking for the screen: car data (driving status, night), Bluetooth with the pairing request, and the
+    vendor channel opened for a read-only look. No DHCP, address or window tuning. Each part is optional and logged."""
+    self.phone_services_applied = True
+    sensors = self.sensor_channel is not None or self._open_sensors()
+    bluetooth = self.bluetooth_channel is not None or self._open_bluetooth(pair=False)
+    paired = self._request_own_pairing() if bluetooth else False
+    if bluetooth and not paired:
+      self.event("bluetooth_pairing_skipped", reason="no_phone_address" if not self.phone_address else "no_channel")
+    if self.vendor_channel is None:
+      self._probe_vendor_extension(read_only=True)
+    self.event("phone_services_opened", sensors=sensors, bluetooth=bluetooth, pairing_request_sent=paired,
+               vendor_extension=self.vendor_channel is not None, vendor_open_status=self.vendor_open_status)
+    return sensors or bluetooth
 
   def link_handsfree(self) -> bool:
     """Connect hands-free to the address the car reports, then send the pairing request, as a wired phone does."""
@@ -1027,6 +1110,8 @@ class ProjectionSession(Session):
     assert self.mode is not None
     self.allow_projection = True
     self.focus_requested_at = time.monotonic()
+    if self.focus_first_requested_at is None:
+      self.focus_first_requested_at = self.focus_requested_at
     self.event("focus_requested")
     self.send(self.mode.channel, VIDEO_FOCUS_REQUEST, field(2, FOCUS_PROJECTED) + field(3, FOCUS_REASON_USER_SELECTION))
 
@@ -1198,6 +1283,8 @@ class ProjectionSession(Session):
       self.focus_reclaimed = False
       self.send(self.mode.channel, AV_STOP_INDICATION)
       self.event("video_stopped", session=self.session_id)
+    if self.focus_retry:
+      self._track_focus_answer(focus, unsolicited, now)
     if self.focused and not was_focused:
       assert self.mode is not None
       if self.media_started:
@@ -1216,6 +1303,67 @@ class ProjectionSession(Session):
       self.needs_keyframe = True
       self.focus_epoch += 1
       self.send(self.mode.channel, AV_START_INDICATION, field(1, self.session_id) + field(2, self.mode.config_index))
+
+  @property
+  def waiting_for_focus(self) -> bool:
+    """The screen was requested, the car has not given it and no video has flowed: not streaming, whatever the stage says."""
+    return (self.mode is not None and self.focus_requested_at is not None and not self.focused and
+            self.focus_granted_at is None and self.frames_sent == 0)
+
+  def _track_focus_answer(self, focus, unsolicited, now: float) -> None:
+    """Head-unit fix: a grant ends the retries (and is handled like any grant); a native answer before any grant schedules the next one."""
+    if self.focused:
+      self.focus_retry_due = None
+      self._vendor_summary("focus_granted")
+      return
+    if focus != FOCUS_NATIVE or unsolicited or self.focus_granted_at is not None:
+      return  # only the car's answer to our own request counts, not its own screen coming back
+    self.focus_native_answers += 1
+    first = self.focus_native_answers == 1
+    if self.focus_retry_due is not None or self.focus_retry_ended:
+      return
+    if self.focus_retries >= len(self.focus_retry_delays):
+      self._end_focus_retries("attempts_used")
+      return
+    self.focus_retry_due = now + self.focus_retry_delays[self.focus_retries]
+    if first:
+      self.event("waiting_for_focus", focus=focus, unsolicited=unsolicited, frames_sent=self.frames_sent,
+                 retries_left=len(self.focus_retry_delays) - self.focus_retries, next_retry_s=self.focus_retry_delays[self.focus_retries],
+                 sensors=self.sensor_channel is not None, bluetooth=self.bluetooth_channel is not None)
+
+  def _end_focus_retries(self, reason: str) -> None:
+    self.focus_retry_due = None
+    if self.focus_retry_ended:
+      return
+    self.focus_retry_ended = True
+    self.event("focus_retry_ended", reason=reason, retries=self.focus_retries, native_answers=self.focus_native_answers,
+               frames_sent=self.frames_sent, sensor_events=sum(self.sensor_events.values()))
+    self._vendor_summary(reason)
+
+  def _vendor_summary(self, reason: str) -> None:
+    """One line that answers whether the car's vendor channel mattered: did it open, did it talk, did the screen get granted."""
+    if self.vendor_channel is None and self.vendor_open_status is None or self.vendor_summarized:
+      return
+    self.vendor_summarized = True
+    self.event("vendor_extension_summary", reason=reason, opened=self.vendor_channel is not None, open_status=self.vendor_open_status,
+               messages_received=self.vendor_messages, focus_granted=self.focus_granted_at is not None)
+
+  def _service_focus_retry(self, now: float) -> None:
+    due = self.focus_retry_due
+    if due is None or now < due:
+      return
+    self.focus_retry_due = None
+    if self.focused or self.mode is None or self.frames_sent or self.focus_granted_at is not None:
+      return
+    if not self.focus_retry_budget.take(now):
+      self._end_focus_retries("drive_budget_used")
+      return
+    self.focus_retries += 1
+    first = self.focus_first_requested_at
+    self.event("focus_retry", attempt=self.focus_retries, of=len(self.focus_retry_delays),
+               since_first_s=round(now - first, 1) if first is not None else None, sensors=self.sensor_channel is not None,
+               bluetooth=self.bluetooth_channel is not None, sensor_events=sum(self.sensor_events.values()))
+    self.request_projection()
 
   def _handle_ack(self, sid, count: int) -> None:
     if sid in self.retired_sessions:
@@ -1288,6 +1436,8 @@ class ProjectionSession(Session):
   def check_progress(self, now: float | None = None) -> None:
     measured = now is None
     now = time.monotonic() if measured else now
+    if self.focus_retry_due is not None:
+      self._service_focus_retry(now)
     if self.grace_focus_lost:
       raise SharedRadioStall("The car took its screen back while the comma's Wi-Fi was switching networks")
     if self._ack_overdue(now):
@@ -1405,4 +1555,5 @@ class ProjectionSession(Session):
     return {"frames_sent": self.frames_sent, "frames_acked": self.acked, "pending": self.unacked,
             "focus_epoch": self.focus_epoch, "focused": self.focused, "max_ack_ms": round(self.max_ack_seconds * 1000),
             "input_events": self.input_events, "touch": self.touch is not None,
-            "sensor_events": sum(self.sensor_events.values()), **({"unacked_video": True} if self.unacked_video else {})}
+            "sensor_events": sum(self.sensor_events.values()), **({"unacked_video": True} if self.unacked_video else {}),
+            **({"waiting_for_focus": True, "focus_retries": self.focus_retries} if self.focus_retry and self.waiting_for_focus else {})}

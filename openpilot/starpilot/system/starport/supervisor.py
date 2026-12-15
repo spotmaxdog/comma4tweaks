@@ -20,7 +20,7 @@ from openpilot.starpilot.system.starport import (car_profiles, device_health, he
                                                  reachability, setup_ladder)
 from openpilot.starpilot.system.starport import reconnect_notice
 from openpilot.starpilot.system.starport.adapter_syslog import AdapterSyslog
-from openpilot.starpilot.system.starport.auto_connect import AutoConnectPolicy
+from openpilot.starpilot.system.starport.auto_connect import AutoConnectPolicy, SoftReplugPolicy, auto_identity, replug_mode
 from openpilot.starpilot.system.starport.bootstrap import MODERN_MAJOR, NAMES, BootstrapError, BootstrapTimeout, WirelessBootstrap
 from openpilot.starpilot.system.starport.bugsink_report import PairingAttempt
 from openpilot.starpilot.system.starport.event_log import EventLog
@@ -213,6 +213,8 @@ class Supervisor:
     self._run_started = 0.0
     self.hu_feed = None
     self.auto = AutoConnectPolicy()
+    self._replug = SoftReplugPolicy()
+    self._hu_labels: dict = {}                  # identifying text of the head unit that last described itself (wired replug gate)
     self._companion_retry_at = 0.0
     self.log = EventLog()
     self.config = identity_store.load_config()
@@ -1380,6 +1382,9 @@ class Supervisor:
     wireless = connection == "wireless"
     receiver = {"wired": "usb", "headunitpad": "headunitpad", "openheadunit": "openheadunit"}.get(connection, self.config["receiver_name"])
     self._video_seen, self._strategy = False, None
+    self._hu_labels = {}
+    if trigger == "onroad":
+      self._replug.new_drive()
     self._hangups = 0
     self._set(hangups=0, dongle_restart=None, handshake_step="")
     if trigger == "onroad" and wireless:   # a new drive: the ladder's passes are per ignition, and the comma can stay on between drives
@@ -1430,6 +1435,9 @@ class Supervisor:
           if hung_up:
             self._hangups += 1
             self._set(hangups=self._hangups)
+          if (connection == "wired" and stage == "streaming" and not self._video_seen
+              and (replug_mode(self.config.get("usb_soft_replug", "auto")) == "on" or auto_identity(self._hu_labels))):
+            self._replug.arm()  # the head unit took the link and never gave the screen: it may need a fresh plug-in
           self.log("attempt_failed", stage=stage, error=message, kind=type(error).__name__, where=_where(error), reach=reach,
                    frames=self._attempt_frames, hung_up=hung_up, hangups=self._hangups)
           if isinstance(error, SharedRadioStall):
@@ -1690,10 +1698,12 @@ class Supervisor:
       direct = mode == "direct"
       gadget.prepare(direct=direct, phone=bool(self.config.get("usb_phone")))
       self._stage("waiting_for_usb")
+      watch = self._make_usb_watch(gadget)
+      watch_args = {"watch": watch} if watch is not None else {}
       if direct:
-        self._await_usb_configured(listener, None, gadget.connection_state)
+        self._await_usb_configured(listener, None, gadget.connection_state, **watch_args)
       else:
-        direct = self._await_accessory_start(listener, fallback=mode == "auto", state_reader=gadget.connection_state)
+        direct = self._await_accessory_start(listener, fallback=mode == "auto", state_reader=gadget.connection_state, **watch_args)
         gadget.switch_to_accessory()
         if not self._await_usb_configured(listener, USB_CONFIGURE_WAIT, gadget.connection_state):
           raise RuntimeError("The car did not finish USB setup. Use its Android Auto data port and a data-capable cable")
@@ -1833,6 +1843,48 @@ class Supervisor:
     except Exception as error:
       self.log("usb_recover_failed", error=str(error))
 
+  def _make_usb_watch(self, gadget):
+    """Per-wait hook for the two unbounded USB waits: a bounded heartbeat, and the soft replug. None without a policy."""
+    policy = getattr(self, "_replug", None)
+    if policy is None:
+      return None
+    policy.begin_wait(time.monotonic())
+
+    def watch(event) -> None:
+      try:
+        self._watch_tick(policy, gadget, event)
+      except Exception as error:   # a fault in the hook must never end an otherwise working wait
+        self.log("usb_watch_error", error=str(error)[:120])
+
+    return watch
+
+  def _watch_tick(self, policy, gadget, event) -> None:
+    now = time.monotonic()
+    if event is not None and event.get("USB_STATE"):
+      policy.note_state(now, event["USB_STATE"])
+    try:
+      state = gadget.connection_state()
+    except Exception:
+      state = ""
+    raw = getattr(gadget, "udc_state", None)
+    try:
+      raw = (raw() or None) if raw is not None else None
+    except Exception:
+      raw = None
+    due = policy.poll(now, mode=self.config.get("usb_soft_replug", "auto"), onroad=bool(self._onroad()), gadget_state=state, raw_state=raw)
+    if due is None:
+      return
+    kind, fields = due
+    if kind == "heartbeat":
+      self.log("usb_wait_heartbeat", **fields)
+      return
+    try:
+      gadget.replug()
+      self.log("usb_soft_replug", **fields)
+    except Exception as error:
+      self.log("usb_soft_replug_failed", error=str(error)[:120], **fields)
+    policy.note_state(time.monotonic(), policy.last_state)
+
   def _usb_event(self, listener) -> dict | None:
     self._check_cancel()
     event = listener.next(0.5)
@@ -1840,7 +1892,7 @@ class Supervisor:
       self.log("usb_state", state=event["USB_STATE"])
     return event
 
-  def _await_accessory_start(self, listener, fallback: bool, state_reader=lambda: "") -> bool:
+  def _await_accessory_start(self, listener, fallback: bool, state_reader=lambda: "", watch=None) -> bool:
     """Wait for the car's AOA START; True when it never came and the comma should present as an accessory itself.
 
     The wait starts when the car first connects, not when it configures the comma: a head unit
@@ -1849,6 +1901,8 @@ class Supervisor:
     connected_at = None
     while True:
       event = self._usb_event(listener)
+      if watch is not None:
+        watch(event)
       if event is not None:
         if event.get("ACCESSORY") == "START":
           return False
@@ -1867,7 +1921,7 @@ class Supervisor:
         self.log("usb_no_accessory_start", waited=USB_HANDSHAKE_WAIT)
         return True
 
-  def _await_usb_configured(self, listener, timeout: float | None, state_reader=lambda: "") -> bool:
+  def _await_usb_configured(self, listener, timeout: float | None, state_reader=lambda: "", watch=None) -> bool:
     """Wait until the car has configured the accessory, so reads do not fail on a link that is not up yet."""
     started = time.monotonic()
     while timeout is None or time.monotonic() - started < timeout:
@@ -1875,6 +1929,8 @@ class Supervisor:
       if state_reader() == "CONFIGURED":
         return True  # kernels may coalesce or omit the android_usb state uevent
       event = self._usb_event(listener)
+      if watch is not None:
+        watch(event)
       if event is not None and event.get("USB_STATE") == "CONFIGURED" and state_reader() in ("", "CONFIGURED"):
         return True
     self.log("usb_configure_timeout", waited=timeout)
@@ -2139,6 +2195,7 @@ class Supervisor:
           self.log("head_unit_rule_near_miss", rule=rule.id, build=labels.get("head_unit_software_version", ""))
     with self._lock:
       selection = head_unit_fixes.select(config, labels, transport, self._quirks, key, car_type=car_type, profile=profile)
+    self._hu_labels = labels
     self._fix_context = {"labels": labels, "key": key, "selection": selection}
     if selection is None:
       return ()
@@ -2176,6 +2233,7 @@ class Supervisor:
     if not session.video_confirmed:
       return
     self._video_seen = True
+    self._replug.disarm()
     streamed = time.monotonic() - session.video_confirmed_at
     with self._lock:
       strategy, address = self._strategy, self.config["receiver_address"]

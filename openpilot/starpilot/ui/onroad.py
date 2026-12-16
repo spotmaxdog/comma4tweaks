@@ -391,8 +391,6 @@ class OnroadView:
           submit("torque_bar", lambda: self.torque_bar.render(content, state, width if self.projection_viewport else 2160))
         if state.stopped_duration_s is not None:
           submit(STOPPED_TIMER_WIDGET, lambda: self._stopped_timer(state, state.stopped_duration_s))
-        if state.light_stop_seconds is not None:
-          submit("light_stop_timer", lambda: self._light_stop_timer(state, state.light_stop_seconds))
     else:
       submit("nav_card", lambda: self.navigation.render(state))
       submit(NAV_CHIP_WIDGET, lambda: self.navigation.render_chip(state))
@@ -404,8 +402,6 @@ class OnroadView:
           submit("torque_bar", lambda: self.torque_bar.render(content, state, 536))
         if state.stopped_duration_s is not None:
           submit(STOPPED_TIMER_WIDGET, lambda: self._stopped_timer(state, state.stopped_duration_s))
-        if state.light_stop_seconds is not None:
-          submit("light_stop_timer", lambda: self._light_stop_timer(state, state.light_stop_seconds))
       if not driver_camera and compact_wheel_warning(state):
         submit("steering_wheel", lambda: self.compact_hud.render_steering_wheel(state))
       if not driver_camera:
@@ -459,6 +455,8 @@ class OnroadView:
       ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
       if ordered:
         self._ordered_widgets(content, state)
+        if state.alert.size == AlertSize.NONE:
+          self._light_stop_timer(state)
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
       else:
@@ -480,8 +478,7 @@ class OnroadView:
             self.torque_bar.render(content, state, width if self.projection_viewport else 2160)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
-          if state.light_stop_seconds is not None:
-            self._light_stop_timer(state, state.light_stop_seconds)
+          self._light_stop_timer(state)
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
         self.personality.render(state)
@@ -593,6 +590,8 @@ class OnroadView:
         clip.end_scissor_mode()
         clip.begin_scissor_mode(0, 0, 536, 240)
         self._ordered_widgets(frame, state, driver_camera=driver_camera, stock_layer=stock_layer if use_stock else None)
+        if state.alert.size == AlertSize.NONE and not driver_camera:
+          self._light_stop_timer(state)
         clip.end_scissor_mode()
         clip.begin_scissor_mode(0, 0, 476, 240)
         if self.extra_overlays is not None:
@@ -605,8 +604,7 @@ class OnroadView:
             self.torque_bar.render(frame, state, 536)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
-          if state.light_stop_seconds is not None:
-            self._light_stop_timer(state, state.light_stop_seconds)
+          self._light_stop_timer(state)
         elif not driver_camera and compact_wheel_warning(state):
           self.compact_hud.render_steering_wheel(state)
         if self.extra_overlays is not None:
@@ -676,14 +674,14 @@ class OnroadView:
       self.fonts.draw(text, role, size, x + 2, y + 2, rl.Color(0, 0, 0, 170))
       self.fonts.draw(text, role, size, x, y, tint)
 
-  def _light_stop_timer(self, state: OnroadState, seconds: int) -> None:
-    if not getattr(state.appearance, "show_stoplight_timer", True):
+  def _light_stop_timer(self, state: OnroadState) -> None:
+    seconds = state.light_stop_seconds
+    if seconds is None or not getattr(getattr(state, "appearance", None), "show_stoplight_timer", True):
       return
     profile = str(self.fonts.profile)
     width, height = pill_size(profile)
-    x, y = pill_position(profile)
-    if profile == "large":
-      x = (state.viewport_width - width) / 2 if getattr(state, "viewport_width", None) else x
+    viewport_width = self.projection_viewport[0] if self.projection_viewport else state.viewport_width
+    x, y = pill_position(profile, viewport_width)
     if slc_action_occludes(self.fonts.profile, state, (x, y, x + width, y + height)):
       return
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.5, 12, rl.Color(0, 0, 0, 170))

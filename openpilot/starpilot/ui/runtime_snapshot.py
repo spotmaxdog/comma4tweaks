@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 import math
 import time
+from types import SimpleNamespace
 from typing import Any
 from capnp.lib.capnp import _DynamicStructReader
 from openpilot.starpilot.galaxy.access import AccessStatus, GalaxyAccessOwner
@@ -53,8 +54,7 @@ from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, Obser
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
                                                               positive, retaining_limit)
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
-from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightStopTimer
-from openpilot.starpilot.ui.onroad_conditional import stop_active
+from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightStopTimer, light_stop_hard_ok, light_stop_qualifies
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert
 from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
@@ -990,14 +990,19 @@ class RuntimeSnapshotAdapter:
                          accel_glide=accel_glide, accel_source_available=accel_ok)
 
     # Display only. Stop-committed is the PathMarkers definition; unclear inputs leave the clock hidden.
-    light_stop_qualifies = bool(
-      timer_gear_drive and onroad.longitudinal_active and not onroad.longitudinal_overridden and
-      (onroad.force_stop or stop_active(onroad)) and not onroad.traffic_mode and not onroad.lead_detected and
-      onroad.alert.size != AlertSize.FULL)
+    from openpilot.starpilot.ui.onroad_conditional import stop_active  # imports raylib; keep out of module import
+    alert_full = onroad.alert.size == AlertSize.FULL
+    light_stop_hard = light_stop_hard_ok(timer_gear_drive, onroad.longitudinal_active, onroad.longitudinal_overridden, alert_full)
+    light_stop_gate = SimpleNamespace(
+      visual_preview=onroad.visual_preview, longitudinal_active=onroad.longitudinal_active,
+      longitudinal_overridden=onroad.longitudinal_overridden, force_stop=onroad.force_stop,
+      traffic_mode=onroad.traffic_mode, lead_detected=onroad.lead_detected, alert_full=alert_full)
+    light_stop_is_qualified = light_stop_qualifies(light_stop_gate, timer_gear_drive,
+                                                   cem_stop=light_stop_hard and stop_active(onroad))
     light_stop_seconds = self._light_stop_timer.step(
       now_ns=now_ns, drive_key=drive_key, car_fresh=timer_car_fresh,
       standstill=bool(timer_standstill) and not longitudinal_overridden, reverse=timer_reverse,
-      qualifies=light_stop_qualifies,
+      qualifies=light_stop_is_qualified, hard_ok=light_stop_hard,
       enabled=self._appearance_value.show_stoplight_timer and
               (getattr(ui, "replay_clock", None) is None or self._replay_stopped_history))
     if light_stop_seconds is not None:

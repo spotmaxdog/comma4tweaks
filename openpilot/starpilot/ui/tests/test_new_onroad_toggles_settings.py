@@ -11,8 +11,8 @@ from openpilot.starpilot.ui.feature_settings_state import row_change
 from openpilot.starpilot.ui.presentation import Profile
 
 TOGGLES = {
-  "AccelBarWidget": ("show_accel_bar", "Acceleration bar", True),
-  "ConfidenceNumber": ("show_confidence_number", "Confidence as number", True),
+  "AccelBarWidget": ("show_accel_bar", "Acceleration bar", False),
+  "ConfidenceNumber": ("show_confidence_number", "Confidence as number", False),
   "DistanceNumbers": ("show_distance_numbers", "Distance numbers (no units)", False),
   "BrightVideo": ("bright_video", "Brighter driving video", True),
   "StoplightTimer": ("show_stoplight_timer", "Stoplight timer", False),

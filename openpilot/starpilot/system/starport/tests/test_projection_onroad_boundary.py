@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import importlib.util
 from pathlib import Path
 from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
+from openpilot.starpilot.ui.appearance_preferences import OnroadAppearance
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -307,6 +308,18 @@ class TestProjectionOnroad(unittest.TestCase):
     self.addCleanup(view.close)
     view.render()
     self.assertEqual(events.count('draw'), 2)
+
+  def test_camera_layer_passes_the_radar_points_choice(self):
+    native, _ = self.dependencies()
+    view = projection.ProjectionOnroad(dependencies=native)
+    self.addCleanup(view.close)
+    seen = []
+    view.camera.render_camera_model_layer = lambda _rect, **kwargs: seen.append(kwargs['radar_points'])
+    view.camera.stream_type = None
+    for document, expected in (({'radarPoints': True}, True), ({'radarPoints': False}, False), ({}, False), ({'radarPoints': 1}, False)):
+      view._camera_layer(None, SimpleNamespace(customization={'roadColors': {'large': {}}, **document}, appearance=OnroadAppearance(),
+                                               reverse_driver_camera=False, lead_indicator_source_fresh=False, lateral_active=False))
+      self.assertIs(seen[-1], expected)
 
   def test_side_camera_layer_uses_blinkers_saved_preview_and_projection_placements(self):
     native, events = self.dependencies()

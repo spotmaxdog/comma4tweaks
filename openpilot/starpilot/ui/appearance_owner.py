@@ -47,7 +47,7 @@ class AppearanceOwner:
 
   def snapshot(self, profile: Profile, *, include_large: bool = False) -> FeatureSettingsState:
     parked = self.parked()
-    compact_only = ("StockConfidenceBallWidget", "DriverCamera", "AccelBarWidget", "ConfidenceNumber", "BrightVideo")
+    compact_only = ("StockConfidenceBallWidget", "DriverCamera", "BrightVideo")
     keys = tuple(key for key in DEFAULTS if key not in compact_only and key in LABELS) if profile == Profile.LARGE else \
       ("DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus",
        "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "AccelBarWidget", "ConfidenceNumber",

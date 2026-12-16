@@ -27,7 +27,7 @@ from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.status_edge import StatusEdge
 from openpilot.starpilot.ui.onroad_alerts import AlertRenderer
 from openpilot.starpilot.ui.onroad_border import compact_border, compact_roundness, half_colors
-from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets, compact_wheel_warning
+from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets, compact_wheel_warning, number_color, number_text
 from openpilot.starpilot.ui.onroad_personality import PersonalityWidget
 from openpilot.starpilot.ui.onroad_curve import (GlowPhase, active_curve_curvature, controlling as curve_controlling,
                                                 glow_color, intensity, render_glow, status_label)
@@ -44,6 +44,8 @@ from openpilot.starpilot.ui.onroad_light_stop_timer import clock_color, format_c
 from openpilot.starpilot.ui.onroad_stopped_timer import duration_color, duration_text, timer_size
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
 from openpilot.starpilot.ui.onroad_accel_bar import AccelBarWidget
+from openpilot.starpilot.ui.onroad_accel_layout import LARGE_NUMBER_SIZE, LARGE_NUMBER_TOP, LARGE_WHEEL_SIZE, large_frame, large_number_right
+from openpilot.starpilot.ui.onroad_confidence import ConfidenceTracker
 from openpilot.starpilot.ui.onroad_navigation import NavigationCard
 from openpilot.starpilot.ui.onroad_navigation_favorites import NavigationFavorites
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
@@ -188,6 +190,8 @@ class OnroadView:
     self.torque_bar = TorqueBarWidget()
     gui_app.add_render_prepare(self.torque_bar.prepare, self.torque_bar.close)
     if fonts.profile == Profile.LARGE:
+      self.accel_bar = AccelBarWidget()
+      self.large_confidence = ConfidenceTracker(gui_app.target_fps)
       self.personality = PersonalityWidget(fonts)
       self.unified_speed = UnifiedSpeedWidget(fonts)
       self.current_speed = CurrentSpeedHud(fonts)
@@ -217,6 +221,26 @@ class OnroadView:
     accel_bar = getattr(self, "accel_bar", None)
     if accel_bar is not None and not (state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
       accel_bar.render(frame, state, compact_border(state.customization)[1])
+
+  def _draw_large_accel_bar(self, state: OnroadState, width: float, height: float, stroke: float) -> None:
+    accel_bar = getattr(self, "accel_bar", None)
+    if accel_bar is not None and not (state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
+      accel_bar.render(None, state, bar=large_frame(width, height, stroke))
+
+  def _draw_large_confidence_number(self, state: OnroadState, width: float) -> None:
+    tracker = getattr(self, "large_confidence", None)
+    if (tracker is None or not getattr(state.appearance, 'show_confidence_number', False) or state.alert.size == AlertSize.FULL or
+        state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
+      return
+    confidence, engaged, overriding, has_value = tracker.update(state)
+    engaged, overriding = has_value and engaged, has_value and overriding
+    text = number_text(confidence, engaged, overriding)
+    r, g, b, a = number_color(confidence, engaged, overriding)
+    measured = self.fonts.measure(text, FontRole.BOLD, LARGE_NUMBER_SIZE)
+    x = large_number_right(width) - measured.width
+    y = LARGE_NUMBER_TOP + LARGE_WHEEL_SIZE / 2 - measured.height / 2
+    self.fonts.draw(text, FontRole.BOLD, LARGE_NUMBER_SIZE, x + 3, y + 3, rl.Color(0, 0, 0, 170))
+    self.fonts.draw(text, FontRole.BOLD, LARGE_NUMBER_SIZE, x, y, rl.Color(r, g, b, a))
 
   def _prepare_compact_fade(self) -> rl.Texture:
     if self._fade is None:
@@ -434,6 +458,7 @@ class OnroadView:
     state = self._boost_state(state, state)
     width, height = self.projection_viewport or (state.viewport_width, 1080)
     right_shift = width - 1860
+    canvas_height = height
     frame = rl.Rectangle(0, 0, width, height)
     content = rl.Rectangle(30, 30, width - 60, height - 60)
     stroke = (30 * state.customization.get("borderWidth", 100) + 50) // 100
@@ -452,6 +477,8 @@ class OnroadView:
       if state.horizon_layout:
         height = content.height * .46
         horizon.draw_art('bottom-feather.png', rl.Rectangle(content.x, content.y + content.height - height, content.width, height))
+      self._draw_large_accel_bar(state, width, canvas_height, stroke)
+      self._draw_large_confidence_number(state, width)
       ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
       if ordered:
         self._ordered_widgets(content, state)

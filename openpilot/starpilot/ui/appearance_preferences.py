@@ -100,6 +100,7 @@ DEFAULTS = {
   "ConfidenceNumber": True,
   "DistanceNumbers": True,
   "BrightVideo": True,
+  "StoplightTimer": True,
 }
 MAX_RAW_BYTES = 16
 # Superseded by the onroad customization document; read only to retire them.
@@ -185,6 +186,7 @@ class OnroadAppearance:
   show_confidence_number: bool = True
   show_distance_numbers: bool = True
   bright_video: bool = True
+  show_stoplight_timer: bool = True
 
 
 def onroad_appearance(params: Any) -> OnroadAppearance:
@@ -216,4 +218,5 @@ def onroad_appearance(params: Any) -> OnroadAppearance:
     show_confidence_number=values["ConfidenceNumber"] is not False,
     show_distance_numbers=values["DistanceNumbers"] is not False,
     bright_video=values["BrightVideo"] is not False,
+    show_stoplight_timer=values["StoplightTimer"] is not False,
   )

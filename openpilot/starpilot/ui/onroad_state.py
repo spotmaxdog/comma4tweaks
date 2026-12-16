@@ -223,6 +223,7 @@ class OnroadState:
   visual_preview: OnroadVisualPreview | None = None
   border_signals: BorderSignals | None = None
   stopped_duration_s: int | None = None
+  light_stop_seconds: int | None = None
   reverse_driver_camera: bool = False
   reversing: bool = False
   stock_confidence_source_fresh: bool = False
@@ -286,6 +287,8 @@ class OnroadState:
       raise ValueError("Personality must be aggressive, standard, or relaxed")
     if self.stopped_duration_s is not None and (type(self.stopped_duration_s) is not int or self.stopped_duration_s <= 0):
       raise ValueError("Stopped duration must be a positive whole second")
+    if self.light_stop_seconds is not None and (type(self.light_stop_seconds) is not int or self.light_stop_seconds <= 0):
+      raise ValueError("Light stop duration must be a positive whole second")
     if self.model_confidence is not None and (not math.isfinite(self.model_confidence) or
                                                not 0 <= self.model_confidence <= 1):
       raise ValueError("Model confidence must be normalized")

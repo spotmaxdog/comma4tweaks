@@ -36,6 +36,7 @@ LABELS = {
   "ConfidenceNumber": "Confidence as number",
   "DistanceNumbers": "Distance numbers (no units)",
   "BrightVideo": "Brighter driving video",
+  "StoplightTimer": "Stoplight timer",
 }
 
 
@@ -50,7 +51,7 @@ class AppearanceOwner:
     keys = tuple(key for key in DEFAULTS if key not in compact_only and key in LABELS) if profile == Profile.LARGE else \
       ("DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus",
        "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "AccelBarWidget", "ConfidenceNumber",
-       "DistanceNumbers", "BrightVideo")
+       "DistanceNumbers", "BrightVideo", "StoplightTimer")
     if profile == Profile.COMPACT and include_large:
       keys = ("DeveloperSidebar", *keys)
     rows = []

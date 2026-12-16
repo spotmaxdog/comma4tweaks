@@ -15,6 +15,7 @@ TOGGLES = {
   "ConfidenceNumber": ("show_confidence_number", "Confidence as number", True),
   "DistanceNumbers": ("show_distance_numbers", "Distance numbers (no units)", False),
   "BrightVideo": ("bright_video", "Brighter driving video", True),
+  "StoplightTimer": ("show_stoplight_timer", "Stoplight timer", False),
 }
 
 

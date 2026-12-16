@@ -40,6 +40,7 @@ from openpilot.starpilot.ui.onroad_cem_gauge import AetherGauge
 from openpilot.starpilot.ui.live_developer_sidebar import render_sidebar as render_live_sidebar
 from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, is_personality_notice, manual_slc_confirmation, slc_action_occludes
+from openpilot.starpilot.ui.onroad_light_stop_timer import clock_color, format_clock, pill_position, pill_size
 from openpilot.starpilot.ui.onroad_stopped_timer import duration_color, duration_text, timer_size
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
 from openpilot.starpilot.ui.onroad_accel_bar import AccelBarWidget
@@ -390,6 +391,8 @@ class OnroadView:
           submit("torque_bar", lambda: self.torque_bar.render(content, state, width if self.projection_viewport else 2160))
         if state.stopped_duration_s is not None:
           submit(STOPPED_TIMER_WIDGET, lambda: self._stopped_timer(state, state.stopped_duration_s))
+        if state.light_stop_seconds is not None:
+          submit("light_stop_timer", lambda: self._light_stop_timer(state, state.light_stop_seconds))
     else:
       submit("nav_card", lambda: self.navigation.render(state))
       submit(NAV_CHIP_WIDGET, lambda: self.navigation.render_chip(state))
@@ -401,6 +404,8 @@ class OnroadView:
           submit("torque_bar", lambda: self.torque_bar.render(content, state, 536))
         if state.stopped_duration_s is not None:
           submit(STOPPED_TIMER_WIDGET, lambda: self._stopped_timer(state, state.stopped_duration_s))
+        if state.light_stop_seconds is not None:
+          submit("light_stop_timer", lambda: self._light_stop_timer(state, state.light_stop_seconds))
       if not driver_camera and compact_wheel_warning(state):
         submit("steering_wheel", lambda: self.compact_hud.render_steering_wheel(state))
       if not driver_camera:
@@ -475,6 +480,8 @@ class OnroadView:
             self.torque_bar.render(content, state, width if self.projection_viewport else 2160)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
+          if state.light_stop_seconds is not None:
+            self._light_stop_timer(state, state.light_stop_seconds)
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
         self.personality.render(state)
@@ -598,6 +605,8 @@ class OnroadView:
             self.torque_bar.render(frame, state, 536)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
+          if state.light_stop_seconds is not None:
+            self._light_stop_timer(state, state.light_stop_seconds)
         elif not driver_camera and compact_wheel_warning(state):
           self.compact_hud.render_steering_wheel(state)
         if self.extra_overlays is not None:
@@ -666,6 +675,26 @@ class OnroadView:
       y = position["y"] + center_y * scale - measured.height / 2
       self.fonts.draw(text, role, size, x + 2, y + 2, rl.Color(0, 0, 0, 170))
       self.fonts.draw(text, role, size, x, y, tint)
+
+  def _light_stop_timer(self, state: OnroadState, seconds: int) -> None:
+    if not getattr(state.appearance, "show_stoplight_timer", True):
+      return
+    profile = str(self.fonts.profile)
+    width, height = pill_size(profile)
+    x, y = pill_position(profile)
+    if profile == "large":
+      x = (state.viewport_width - width) / 2 if getattr(state, "viewport_width", None) else x
+    if slc_action_occludes(self.fonts.profile, state, (x, y, x + width, y + height)):
+      return
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.5, 12, rl.Color(0, 0, 0, 170))
+    text = format_clock(seconds)
+    size = round(height * 0.72)
+    while size > 12 and self.fonts.measure(text, FontRole.BOLD, size).width > width - 16:
+      size -= 2
+    measured = self.fonts.measure(text, FontRole.BOLD, size)
+    tx, ty = x + (width - measured.width) / 2, y + (height - measured.height) / 2
+    self.fonts.draw(text, FontRole.BOLD, size, tx + 1, ty + 1, rl.Color(0, 0, 0, 170))
+    self.fonts.draw(text, FontRole.BOLD, size, tx, ty, rl.Color(*clock_color(seconds), 255))
 
   @cached_property
   def status_edge(self) -> StatusEdge:

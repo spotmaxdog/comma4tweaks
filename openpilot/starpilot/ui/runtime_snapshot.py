@@ -53,6 +53,8 @@ from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, Obser
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
                                                               positive, retaining_limit)
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
+from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightStopTimer
+from openpilot.starpilot.ui.onroad_conditional import stop_active
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert
 from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
@@ -375,6 +377,7 @@ class RuntimeSnapshotAdapter:
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
     self._stopped_timer = StoppedTimer()
+    self._light_stop_timer = LightStopTimer()
     self._replay_stopped_history = False
     self._developer_metrics = DeveloperMetrics()
     self._developer_delay = None
@@ -572,11 +575,13 @@ class RuntimeSnapshotAdapter:
     timer_car_fresh = False
     timer_standstill = False
     timer_reverse = False
+    timer_gear_drive = False
     reverse_source_fresh = False
     if display_car_valid:
       try:
         gear = display_car.gearShifter
         timer_reverse = gear == car_schema.CarState.GearShifter.reverse or str(gear).split(".")[-1].lower() == "reverse"
+        timer_gear_drive = str(gear).split(".")[-1].lower() in DRIVE_GEARS
         reverse_source_fresh = True
       except (AttributeError, TypeError, ValueError):
         pass
@@ -983,6 +988,20 @@ class RuntimeSnapshotAdapter:
                                          (display_force_stop.forceStopBraking or display_force_stop.forceStopHolding)),
                          accel_command=accel_command if accel_ok else None, accel_output=accel_output,
                          accel_glide=accel_glide, accel_source_available=accel_ok)
+
+    # Display only. Stop-committed is the PathMarkers definition; unclear inputs leave the clock hidden.
+    light_stop_qualifies = bool(
+      timer_gear_drive and onroad.longitudinal_active and not onroad.longitudinal_overridden and
+      (onroad.force_stop or stop_active(onroad)) and not onroad.traffic_mode and not onroad.lead_detected and
+      onroad.alert.size != AlertSize.FULL)
+    light_stop_seconds = self._light_stop_timer.step(
+      now_ns=now_ns, drive_key=drive_key, car_fresh=timer_car_fresh,
+      standstill=bool(timer_standstill) and not longitudinal_overridden, reverse=timer_reverse,
+      qualifies=light_stop_qualifies,
+      enabled=self._appearance_value.show_stoplight_timer and
+              (getattr(ui, "replay_clock", None) is None or self._replay_stopped_history))
+    if light_stop_seconds is not None:
+      onroad = replace(onroad, light_stop_seconds=light_stop_seconds)
 
     ancillary_key = (bool(ui.started), int(ui.started_frame), confirmed_offroad)
     ancillary = self._onroad_view_ancillary if onroad_view_only else self._onroad_ancillary

@@ -432,6 +432,18 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     for key in ("AlwaysOnLateral", "CustomPersonalities", "LongPitch"):
       self.assertFalse(self.owner.apply(FeatureSettingsRequest(key, None, "On", vehicle_fingerprint=self.fingerprint)))
 
+  def test_enhanced_stops_explains_saved_on_with_factory_cruise(self):
+    saved_value = self.owner._value
+    with patch.object(self.owner, "_value", side_effect=lambda key: ("1", b"1", True) if key == "ForceStops" else saved_value(key)):
+      for system_long in (True, False):
+        with self.subTest(system_long=system_long):
+          view = self.owner.snapshot("profiles", parked=False, system_long=system_long, lateral_context=True, metric=False)
+          row = next(row for row in view.rows if row.key == "ForceStops")
+          self.assertEqual(row.value, "On")
+          self.assertEqual(row.source, b"1")
+          self.assertEqual("Inactive with factory cruise" in row.reason, not system_long)
+          self.assertEqual(required_change(row).value, "Off")
+
   def test_force_stop_disable_onroad_retains_source_vehicle_and_enable_gates(self):
     self.params.put_bool("ForceStops", True, block=True)
     self.owner.authority = lambda group: group == "preferences"
@@ -679,13 +691,22 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     self.assertFalse(self.params.get_bool("SpeedLimitController"))
     self.assertFalse(self.owner.apply(request))
 
+  def test_curve_comfort_floor_row_is_a_bounded_slider(self):
+    row = self._row("curve", "CurveComfortFloor")
+    self.assertEqual(row.label, "Curve Minimum Cornering Force")
+    self.assertEqual((row.minimum, row.maximum, row.unit, row.default_value), (1.2, 2.5, "m/s²", "1.2"))
+    self.assertAlmostEqual(row.step, 0.1)
+    self.assertIn("Lowest sideways acceleration", row.reason)
+    self.allowed = False
+    self.assertFalse(self._row("curve", "CurveComfortFloor").available)
+
   def test_curve_saved_choices_and_invalid_learning(self):
     hub = self.owner.snapshot("hub", parked=True, system_long=True, lateral_context=True, metric=False)
     self.assertIn("curve", [row.page for row in hub.rows])
     master = self._row("curve", "CurveSpeedController")
     self.assertEqual(master.value, "Off")
     self.assertTrue(self.owner.apply(required_change(master)))
-    self.assertIn("long", self.groups)
+    self.assertIn("curve", self.groups)
     no_lead = self._row("curve", "CurveSpeedControllerNoLead")
     self.assertTrue(self.owner.apply(required_change(no_lead)))
     self.assertTrue(self.params.get_bool("CurveSpeedControllerNoLead"))

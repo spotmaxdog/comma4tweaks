@@ -96,6 +96,8 @@ FLEET_CASES = (
   (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'),      # TVA build 0x15 on the stock A160 app (not the ',' angle-loop path)
+  (CAR.HONDA_ACCORD, b'39990+TVA+A150\x00\x00'),      # the same build on the A150 app
+  (CAR.HONDA_ACCORD, b'39990+TVA+A340\x00\x00'),      # the same build on the A340 app
 )
 
 # torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam
@@ -219,7 +221,7 @@ def test_stock_eps_command_range_stops_at_the_firmware_clamp(candidate, expected
 
 # a car without a panda angle-profile row (the Odyssey until a route measures its ratio) never gets angle mode: its angle image
 # stays in stock torque mode either way (test_odyssey_angle_mode.py)
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES  # noqa: E402
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES  # noqa: E402
 ANGLE_IMAGE_CASES = [(car, version) for car, versions in MODIFIED_EPS_FW.items() for version in versions if is_angle_image(version)
                      and (car == CAR.HONDA_CLARITY or car in ANGLE_PROFILES)]
 
@@ -233,7 +235,7 @@ def fingerprinted(candidate, version):
 
 @pytest.mark.parametrize("candidate,version", ANGLE_IMAGE_CASES)
 def test_angle_image_torque_mode_is_stock(candidate, version):
-  from opendbc.car.honda.honda_meps_angle_mode import angle_mode, apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import angle_mode, apply_angle_mode
   # angle mode off: no modified-EPS behaviour anywhere (the firmware runs stock in MODE 0)
   cp = apply_angle_mode(fingerprinted(candidate, version), False)
   assert not cp.flags & HondaFlags.EPS_MODIFIED and not angle_mode(cp)
@@ -246,7 +248,7 @@ def test_angle_image_torque_mode_is_stock(candidate, version):
 
 def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
   # only a '+' angle image runs angle mode, so with the setting off it stays an interlock car on the stock tune
-  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import apply_angle_mode
   for candidate, version in KNOWN_CASES + FLEET_CASES:
     if is_angle_image(version):
       continue
@@ -256,7 +258,7 @@ def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
 
 def test_min_steer_speed_zero_is_no_gate():
   from opendbc.car.common.conversions import Conversions as CV
-  from opendbc.car.honda.modified_eps import below_min_steer_speed
+  from opendbc.car.honda.meps.modified_eps import below_min_steer_speed
   assert not any(below_min_steer_speed(v, 0) for v in (0.0, -1e-5, -0.0, -0.3, 5.0))  # 0: never below, even on a negative vEgo
   assert below_min_steer_speed(-1e-5, 1) and below_min_steer_speed(0.0, 1)
   assert below_min_steer_speed(1 * CV.MPH_TO_MS - 1e-6, 1) and not below_min_steer_speed(1 * CV.MPH_TO_MS, 1)

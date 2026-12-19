@@ -35,6 +35,7 @@ SOUND_PRESETS = ("0", "10", "25", "50", "75", "100", "Auto")
 SYSTEM_PRESETS = {
   "ScreenBrightness": tuple((str(value), f"{value}%") for value in (10, 25, 50, 75, 100)) + (("Auto", "Auto"),),
   "ScreenTimeout": tuple((str(value), f"{value} s") for value in (5, 10, 15, 30, 60)),
+  "OnroadScreenOffMinutes": tuple((str(value), f"{value} min") for value in (0, 1, 3, 5, 10, 15, 30)),
   "power:hours": tuple((f"{value} h", f"{value} h") for value in (1, 3, 6, 12, 24, 30)),
   "power:volts": tuple((f"{value} V", f"{value} V") for value in ("11.8", "12.0", "12.2", "12.5")),
 }
@@ -49,6 +50,8 @@ def is_long_confirm_action(key: str) -> bool:
 class FeaturePage(StrEnum):
   HUB = "hub"
   VEHICLE = "vehicle"
+  VEHICLE_PEDAL = "vehicle/pedal"
+  VEHICLE_RADAR = "vehicle/radar"
   SLC = "slc"
   LANE = "lane"
   LANE_CHANGE = "lane_change"
@@ -128,6 +131,7 @@ class FeatureRow:
   collapsed: bool = False  # a heading whose rows are hidden until it is opened
   learned_value: str = field(default='', compare=False, repr=False)
   accepted_finding_value: float | None = None
+  disabled_choices: tuple[str, ...] = ()  # choices shown grayed and unselectable; empty for every ordinary row
   coordinate_locked: bool | None = None
   learning_eligible: bool | None = None
   level: SettingLevel | None = None  # None inherits the containing category.
@@ -288,13 +292,14 @@ def value_buttons(state: FeatureSettingsState, row: FeatureRow, y: float = 0) ->
     plus = current is not None and current < row.maximum
   else:
     index = row.choices.index(row.value) if row.value in row.choices else -1
-    minus, plus = index > 0, 0 <= index < len(row.choices) - 1
+    minus = index > 0 and row.choices[index - 1] not in row.disabled_choices
+    plus = 0 <= index < len(row.choices) - 1 and row.choices[index + 1] not in row.disabled_choices
   buttons = [("-", (left, y + 110, step_width, height),
               row.available and minus)]
   if paged:
     buttons.append(("<", (left, y + 356, arrow_width, height), row.available and offset > 0))
   buttons.extend((value, (strip_left + slot * (width + gap), y + 356, width, height),
-                  row.available and row.value != value)
+                  row.available and row.value != value and value not in row.disabled_choices)
                  for slot, value in enumerate(presets))
   if paged:
     buttons.append((">", (left + editor_width - arrow_width, y + 356, arrow_width, height),
@@ -421,6 +426,7 @@ def feature_parent_page(page: str) -> str | None:
 def feature_parent_title(page: str) -> str:
   parent = feature_parent_page(page)
   return {None: "StarPilot", FeaturePage.HUB: "Driving Controls", FeaturePage.PROFILES: "Long Planner",
+          FeaturePage.VEHICLE: "Vehicle Settings",
           FeaturePage.CONDITIONAL: "Conditional Driving Modes", FeaturePage.TORQUE: "Steering & Torque"}.get(parent, (parent or "").replace("_", " ").title())
 
 
@@ -693,7 +699,14 @@ def row_change(row: FeatureRow, direction: int = 1) -> FeatureSettingsRequest | 
   elif row.choices and not (row.choices == ("Auto",) and row.step and row.value != "Auto"):
     if row.value not in row.choices:
       return None
-    value = row.choices[(row.choices.index(row.value) + direction) % len(row.choices)]
+    index = row.choices.index(row.value)
+    for _ in row.choices:
+      index = (index + direction) % len(row.choices)
+      if row.choices[index] not in row.disabled_choices:
+        break
+    else:
+      return None
+    value = row.choices[index]
   elif row.step:
     try:
       current = float(row.value)

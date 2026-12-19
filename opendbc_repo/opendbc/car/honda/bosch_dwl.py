@@ -131,10 +131,32 @@ OVERSPEED_GLIDE_RESUME = GLIDE_EXIT_FORCE
 # Below this speed the normal gas/brake path runs (stop-and-go)
 MIN_SPEED = 8.0  # m/s, ~18 mph
 
+# Lead following (owner 2026-12-18, replay of 19 min of lead-following on routes 0d-17: reversals 3.9 -> 1.5 per minute, brake
+# onsets 3.3 -> 2.8, and no hard-brake frame delayed; docs of the sweep are in the session notes, REPLAY ONLY, not road-tested).
+# Under a lead plan (the stock path before) the plan's force stays in a coast band: zero-torque glide from LEAD_BRAKE_FORCE up
+# to LEAD_LOAD_ENTER, gas only above it (back to the glide under LEAD_LOAD_EXIT), a brake request only below LEAD_BRAKE_FORCE.
+# Once braking, the brake edge owns the release (its -0.02 release and 1.5 s hold), so a request that wobbles near zero cannot
+# end a brake early. No minimum hold on the coast: a hold would delay real braking (replay: up to 196 hard-brake frames).
+LEAD_BRAKE_FORCE = -0.30
+LEAD_LOAD_ENTER = 0.15
+LEAD_LOAD_EXIT = 0.08
+# First touch: a brake request that turns on under a lead ramps in from zero over this long, so the car does not step from a
+# coast into the request. A request at or below LEAD_SOFT_START_SKIP is sent in full at once (never delays a real brake).
+LEAD_SOFT_START_S = 0.5
+LEAD_SOFT_START_SKIP = -0.6
+
+
+def lead_soft_start(accel: float, elapsed_s: float) -> float:
+  """The brake request ramped in over LEAD_SOFT_START_S from zero; never harder than accel, sent in full after the ramp or
+  for a request at or below LEAD_SOFT_START_SKIP."""
+  if accel >= 0.0 or accel <= LEAD_SOFT_START_SKIP or elapsed_s >= LEAD_SOFT_START_S:
+    return accel
+  return accel * max(elapsed_s, 0.0) / LEAD_SOFT_START_S
+
 # GLIDE gas: a fixed command at about zero motor torque. The lookup's force 0 (gas ~145) is not zero torque on the Accord
 # hybrid: route 00000005--252bea28c6 measured 0x130 GAS_PEDAL_2.ENGINE_TORQUE_ESTIMATE +144 Nm at gas 145 (and the car
 # still accelerating +0.19 m/s^2 over a true coast, 56 s of glide), -70 at gas 0-50, +51 at 50-100; zero near gas 20-50.
-GLIDE_GAS = 30.0
+GLIDE_GAS = 20.0  # was 30: 30 read slightly positive on the power gauge (owner 2026-12-18); 20 is the floor test_glide_gas allows
 # Gas falls to GLIDE_GAS at this rate (units/s) so entering a glide from cruise (~290) is not a ~-0.25 m/s^2 step
 GLIDE_GAS_RAMP = 250.0
 
@@ -342,6 +364,8 @@ class DriveWithLoad:
     self.gliding_down = False
     self.gliding = False     # LOAD/GLIDE hysteresis state
     self.fast_glide = False  # GLIDE for a real slowdown: the glide gas is applied at once, not ramped
+    self.lead_active = False   # update_lead_follow owns this frame (a lead plan source)
+    self.lead_loading = False  # lead-following gas/glide hysteresis state
 
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
              raw_plan_force: float | None = None, plan_accel: float | None = None,
@@ -425,6 +449,27 @@ class DriveWithLoad:
       return 0.0, False
     self.mode = MODE_LOAD
     return float(np.clip(plan_force, 0.0, self.cap)), False
+
+  def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool) -> tuple[float, bool]:
+    """(force target, brakes allowed) for a lead plan source (the cruise logic above never sees one). edge_braking: the brake
+    edge is on, so the edge keeps the decision until it releases. Below MIN_SPEED or off the pid state it is stock."""
+    self.lead_active = False
+    if not (long_state == LongCtrlState.pid and v_ego >= MIN_SPEED):
+      self.reset()
+      self.lead_loading = False
+      return plan_force, True
+    self.lead_active = True
+    self.recovering = self.braking = self.hold_braking = self.gliding_down = self.gliding = self.fast_glide = False
+    if edge_braking or plan_force < LEAD_BRAKE_FORCE:
+      self.mode = MODE_PASS
+      self.lead_loading = False
+      return plan_force, True
+    self.lead_loading = plan_force > (LEAD_LOAD_EXIT if self.lead_loading else LEAD_LOAD_ENTER)
+    if self.lead_loading:
+      self.mode = MODE_LOAD
+      return plan_force, False
+    self.mode = MODE_GLIDE
+    return 0.0, False
 
   def observe_commanded(self, force: float, v_ego: float, engine_rpm: float | None, active: bool,
                         road_load: float | None = None):

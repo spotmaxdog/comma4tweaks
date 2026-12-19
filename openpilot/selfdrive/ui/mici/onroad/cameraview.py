@@ -7,8 +7,10 @@ from msgq.visionipc import VisionIpcClient
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.selfdrive.ui.onroad.cameraview import CameraView as BaseCameraView, VERSION, VERTEX_SHADER as VERTEX_SHADER, CONNECTION_RETRY_INTERVAL
-from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.selfdrive.ui.onroad.cameraview import (
+  CameraView as BaseCameraView, VERSION, VERTEX_SHADER as VERTEX_SHADER, CONNECTION_RETRY_INTERVAL, ROAD_STREAMS,
+)
+from openpilot.selfdrive.ui.ui_state import device, ui_state, UIStatus
 from openpilot.starpilot.ui.camera_color import ROAD_COLOR_SHADER_BRIGHTABLE, camera_color_curve, road_color_strength
 from openpilot.starpilot.ui.onroad_bright_video import bright_video_enabled
 
@@ -194,14 +196,16 @@ class CameraView(BaseCameraView):
   def _frame_color(self) -> tuple[np.ndarray, float]:
     if self._stream_type == VisionStreamType.VISION_STREAM_CABIN:
       return camera_color_curve(None, cabin_engaged=ui_state.status != UIStatus.DISENGAGED)
-    return camera_color_curve(road_color_strength(ui_state), bright=bright_video_enabled(getattr(ui_state, 'params', None)))
+    return camera_color_curve(road_color_strength(ui_state, retain_saturation=device.retain_camera_saturation),
+                              bright=bright_video_enabled(getattr(ui_state, 'params', None)))
 
 
 
 
   def _update_texture_color_filtering(self):
     assert self.shader is not None
-    self._color_strength_val[0] = road_color_strength(ui_state)
+    retain_saturation = self._stream_type in ROAD_STREAMS and device.retain_camera_saturation
+    self._color_strength_val[0] = road_color_strength(ui_state, retain_saturation=retain_saturation)
     self._bright_val[0] = int(bright_video_enabled(getattr(ui_state, 'params', None)))
     self._engaged_val[0] = 1 if ui_state.status != UIStatus.DISENGAGED else 0
     self._enhance_driver_val[0] = int(self._stream_type == VisionStreamType.VISION_STREAM_CABIN)

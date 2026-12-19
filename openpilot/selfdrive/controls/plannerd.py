@@ -13,6 +13,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.speed_limits.planner_host import (
   SLC_ACTIONS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, current_cruise_event, receive_slc_events,
 )
+from openpilot.starpilot.speed_limits.event_queue import current_manual_event, current_ui_manual_event
 from openpilot.starpilot.longitudinal.profile_runtime import ProfileHost
 from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable, observe as observe_drive_mode
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
@@ -38,7 +39,6 @@ from openpilot.starpilot.controllers.mode_actions import ModeActionOwner, KINDS 
 import secrets
 from openpilot.starpilot.feature_capabilities import longitudinal_supported
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
-from openpilot.starpilot.conditional_mode.ui_action import observation as ui_manual_observation
 from openpilot.starpilot.longitudinal.cruise_ceiling import CurveCeiling
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled, requested as feature_requested, slc_transport_capable
 import time
@@ -291,22 +291,6 @@ def queue_ui_action(event, slc_actions, conditional_actions, mode_actions=None) 
     slc_actions.append(action_from_message(event))
 
 
-def current_ui_manual_event(events, now_ns: int):
-  while events:
-    event = events.popleft()
-    if ui_manual_observation(event, now_ns) is not None:
-      return event
-  return None
-
-
-def current_manual_event(events, now_ns: int, car_state_ns: int):
-  while events and (not events[0].valid or now_ns > int(events[0].slcCruiseEvent.manualMode.validUntilMonoTime)):
-    events.popleft()
-  return (events.popleft() if events and
-          int(events[0].slcCruiseEvent.manualMode.observedMonoTime) <= now_ns and
-          int(events[0].slcCruiseEvent.manualMode.sourceCarStateMonoTime) <= car_state_ns else None)
-
-
 def current_traffic_event(events, now_ns: int, car_state_ns: int):
   while events and (not events[0].valid or now_ns > int(events[0].slcCruiseEvent.trafficMode.validUntilMonoTime)):
     events.popleft()
@@ -402,7 +386,8 @@ def starpilot_main():
   if conditional_host is not None:
     subscribed_services.append('starpilotRadarState')
   optional_slc = slc_lifecycle.source_services() if slc_available else []
-  if force_stop_owner is not None or drive_mode_capable(CP):
+  from openpilot.starpilot.car.tesla.follow_dial import capable as follow_dial_capable
+  if (force_stop_owner is not None or drive_mode_capable(CP) or follow_dial_capable(CP)) and 'starpilotCarState' not in optional_slc:
     optional_slc.append('starpilotCarState')
   if force_stop_owner is not None and 'slcVisionObservation' not in optional_slc:
     optional_slc.append('slcVisionObservation')

@@ -25,7 +25,9 @@ DESCRIPTIONS = {
   'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
   'TurnByTurnPopout': 'Chooses what opens from the nav icon when a turn is coming up: the full card or a compact arrow and distance.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',
-  'RadarPoints': ('Draws a dot on the road view for every point the radar reports, on vehicles whose radar is read. ' +
+  'RadarPoints': ('Draws a dot on the road view for every object the car reports. Red: the object list the car publishes, which on Bosch ' +
+                  'Hondas comes from the Bosch LKAS Camera and not the radar. Blue: points read from the radar itself. ' +
+                  'Purple: a camera object the radar confirms. ' +
                   'Display only; it does not change how the car drives.'),
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
@@ -33,6 +35,9 @@ DESCRIPTIONS = {
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
+  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
+                         'only while fresh and from a range that matches the camera, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
+                         'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
@@ -64,7 +69,7 @@ DESCRIPTIONS = {
   'LaneCenteringE2EAuthority': 'Lets a confident driving-model path reduce lane-centering correction when the model path differs from the lane center.',
   'LaneCenteringStrength': 'Sets the strength of lane-centering correction. 100% is normal; higher values strengthen it.',
   'Blendful': ('Adds a gentle nudge toward lane center on top of the driving model steering, stronger when lane lines are clear. ' +
-               'Yields around obstacles. Not available with the Default model, and turns Lane Centering off.'),
+               'Yields around obstacles. Turns Lane Centering off.'),
   'PauseLateralSpeed': 'Pauses steering assistance below this speed. Zero disables the speed-based pause.',
   'PauseLateralOnSignal': 'Limits the low-speed steering pause to times when a turn signal is on.',
   'LateralResumeDelay': 'Waits before resuming steering after signaling ends, if speed fell below half the steering-pause threshold.',
@@ -116,6 +121,7 @@ DESCRIPTIONS = {
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
   'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'CurveComfortFloor': 'Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default.',
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
@@ -174,11 +180,22 @@ DESCRIPTIONS = {
                           'acceleration more closely. Takes effect the next time the car is started.',
   'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                       "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
-  'NrdrClarityAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
-                                  'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
+  'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
+                            'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                             "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                             'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),
+  'HondaAccordForceAngleMode': ('TEMPORARY TEST MODE. Honda Accord only, for cars without comma power, where openpilot cannot read the EPS ' +
+                                'firmware version. Turn on ONLY if the EPS is flashed with the ATM Apollo angle steering firmware ' +
+                                '(39990+TVA+A150, +A160 or +A340). openpilot then assumes that firmware and steers by angle (Angle Mode must be ' +
+                                'on). With any other EPS firmware (stock, V300 or another mod) the EPS ignores the commands: openpilot does NOT ' +
+                                'steer, and shows a steering fault about 2 seconds after each engage. Does nothing when the EPS firmware can be ' +
+                                'read. This setting will be removed once the firmware can be detected without comma power. Takes effect at the ' +
+                                'next car start.'),
+  'HondaEpsOverrideFollow': ('Honda Accord, angle mode: below about 27 mph, once you have turned the wheel more than 10 degrees away from where ' +
+                             'openpilot wants it, the steering target follows the wheel, so the EPS has nothing to pull against. ' +
+                             'After you let go it eases back onto the planned path from where the wheel is. Smaller corrections ' +
+                             'and higher speeds are unchanged. Off: the target stays on the plan during an override.'),
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',
@@ -210,6 +227,8 @@ DESCRIPTIONS = {
   'ScreenBrightnessOnroad': 'Sets screen brightness while driving. Auto follows the normal brightness policy.',
   'ScreenTimeout': 'Sets how long the parked screen remains on after interaction.',
   'ScreenTimeoutOnroad': 'Sets the wait after interaction before returning to the driving view or turning off the screen if configured.',
+  'OnroadScreenOffMinutes': 'Turns off the screen after this many minutes without a touch, an engagement change, or a new alert.',
+  'RetainCameraSaturation': 'Keeps the road camera colors at the fully engaged grade in every on-road driving state.',
   'KeepScreenOnGpuLoading': 'Keeps the driving screen visible while an eGPU model loads. Manual Screen Off still works.',
   'TurnOffCommaScreen': 'Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen.',
   'LoudBlindspotAlert': 'Uses the soft-warning sound when a lane change is blocked by a detected blind-spot vehicle.',
@@ -231,12 +250,11 @@ DESCRIPTIONS = {
   'pip:mask:size': 'Sets the size of each camera-image crop shown in the preview.',
   'pip:mask:editor': 'Edits the source-image crop for the vehicle left and right camera views.',
   'pip:reset': 'Restores the default source-image camera crops.',
-  'vasm:enabled': ('Watches the configured window regions of the cabin camera for vehicles while in Drive. A detection is shown ' +
-                   'only through the blind-spot camera preview, when its blind-spot warning option is on.'),
-  'vasm:confidence': 'Sets the model confidence needed for a visual spot-monitor warning.',
-  'vasm:smooth': 'Sets how slowly visual spot-monitor warnings change.',
-  'vasm:annotation': 'Selects the camera-image regions corresponding to the vehicle windows for visual spot monitoring.',
-  'vasm:reset': 'Turns off visual spot monitoring and clears its configured camera regions.',
+  'vasm:enabled': 'Shows a warning when a vehicle is detected in the selected window areas.',
+  'vasm:confidence': 'Higher values may reduce false warnings but can miss some vehicles.',
+  'vasm:smooth': 'Sets how long a vehicle must be detected before a warning appears. Longer waits may reduce false warnings.',
+  'vasm:annotation': 'Annotate the window areas where the camera should look for vehicles.',
+  'vasm:reset': 'Turns off visual spot monitoring and clears the selected window areas.',
   'sentry:enabled': 'Monitors parked motion and stores detected events when fresh parked sensor evidence is available.',
   'sentry:sensitivity': 'Sets how large an acceleration change must be to count as parked motion. Lower values detect smaller changes.',
   'sentry:warning': 'Sets how long detected motion must persist before a warning is recorded.',
@@ -293,6 +311,7 @@ WHEEL_ACTIONS = {
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
+  'HondaXcpLeadPolicy': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',
@@ -306,6 +325,7 @@ INITIALIZATION = {
   'LateralControllerSelection': ('Applies when driving processes next start: the controller class, vehicle policy and ' +
     'PID/filter state are constructed together.'),
   'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
+  'ICBM': 'Applies the next time you start the car: the cruise-button caller reads this setting once at startup.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
   'ToyotaAutoHold': 'Requires the next vehicle startup to configure the brake-hold permission in CarParams and Panda safety.',
@@ -566,9 +586,15 @@ def description(row):
   if row.key == 'GMLongitudinalTune':
     suffix = 'ACC Tune refreshes during the drive.'
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
+  if 'With ICBM:' in warning:
+    warning = warning[warning.index('With ICBM:'):]
+    suffix = (suffix + ' ' + warning).strip()
+    return ' '.join(value for value in (base, suffix) if value)
+  if row.key == 'LateralControllerSelection' and warning.startswith('StarPilot Controller is not available on Honda'):
+    return ' '.join(value for value in (base, suffix, warning) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
-     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
+     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
   if actionable and warning not in base and warning not in suffix:

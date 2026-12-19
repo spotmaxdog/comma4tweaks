@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -240,6 +241,7 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
 XCP_RANGE_AUTHORITY: bool = True
 XCP_RANGE_BLEND_FRAMES = 10
+XCP_MIN_PUBLISHED_D_M = 0.1  # floor of the published dRel on the XCP-authority path (m); a published lead distance is never negative
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
@@ -358,9 +360,107 @@ ACCORD_STOP_HOLD_MARGIN_M = 0.2
 ACCORD_STOP_DEPART_VREL = 0.3
 XCP_BRIDGE_VISION_ABS_M = 6.0
 XCP_BRIDGE_VISION_FRAC = 0.15
+# --- Revised assist prototype rules (offline replay variants; the C2 set below is live, the rest stay off) ---
+XCP_R1_FRESH_ONLY = True    # R1: a target dictates speed only while its velocity read is younger than XCP_R1_FRESH_MAX_S
+XCP_R2_CLUSTER_GATE = True  # R2: replace the trailer-offset range term with the two-cluster (near/far) range gate
+XCP_R2_FAR_CLUSTER = True   # R2: allow the far cluster as well (it also needs the |Vx - v_ref| speed check)
+XCP_R3_HOLD = True           # R3: after pairing loss keep the last radar ground speed, then ramp to the fallback
+XCP_R4_OFF_FALLBACK = True  # R4: an unpaired track publishes exactly the assist-off value (witness/slow-bound kept warm)
+XCP_R1_FRESH_MAX_S = 0.3     # R1: max age of the velocity read a target may dictate speed with (s). 0.3, not 0.2: kin_changed_ns ticks
+                             #     ~10 Hz and one missed tick reads 0.21 s, which unpaired the lead (camera range, ~1 s to re-pair). Replay:
+                             #     0.25 / 0.3 / 0.4 identical; comma approach dRel p95 3.46 -> 2.43 (common frames 1.64 -> 1.09, OFF 1.17)
+XCP_R2_NEAR_LO_M = -6.0      # R2: near cluster lower bound on X - d_cam (m)
+XCP_R2_NEAR_HI_M = 3.0       # R2: near cluster upper bound on X - d_cam (m), before the range slope term
+XCP_R2_NEAR_SLOPE = 0.03     # R2: near cluster upper bound grows by this * d_cam (m per m)
+XCP_R2_FAR_LO_M = 3.0        # R2: far cluster lower bound on X - d_cam (m)
+XCP_R2_FAR_HI_M = 9.0        # R2: far cluster upper bound on X - d_cam (m)
+XCP_R2_FAR_MAX_DV = 2.0      # R2: far cluster needs |Vx - v_ref| <= this (m/s), v_ref = the camera point vRel
+XCP_R3_HOLD_S = 0.5          # R3: seconds the last radar ground speed is kept after pairing loss
+XCP_R3_RAMP_S = 0.5          # R3: seconds to move linearly from the held speed to the fallback
+XCP_R3_CAP_OFF = True        # R3: during hold/ramp publish min(hold/ramp value, the assist-off value); a
+                             #     more-closing off value applies at once (the hold only guards a jump toward less closing)
+# --- Lead tweaks 2026-12-12. Evidence: radar-tracks/work/bm1211/replay (events_1211_reg3.txt, regress_reg3.txt, fcw_reg2.txt):
+# --- variant C6_D70 on 14 drives, 4.70 engaged h. XCP_LEAD_TWEAKS False = the behavior of b750b3e761.
+XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
+XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
+                                    #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
+XCP_LOW_SIDE_MODEL_MAX_DV_MPS = 10.0  # T1b: ... up to this far below when the model lead witnesses the camera lag (0 = off). Replay 2026-12-17:
+                                    #     camera vRel lagged a -3.5..-4 m/s2 lead by 4-8 m/s for 1.5-2 s, XCP and the model lead agreed
+XCP_LOW_SIDE_MODEL_MARGIN_MPS = 1.0   # T1b: the model lead must read at least this much more closing than the camera point
+XCP_LOW_SIDE_MODEL_XCP_TOL_MPS = 3.5  # T1b: ... and XCP may not read more closing than the model lead by more than this
+XCP_LOW_SIDE_MODEL_D_FRAC = 0.2       # T1b: model lead range (x - RADAR_TO_CAMERA) within max(10 m, this * range) of the XCP target range
+XCP_EB1_KEEP_NEARER = True          # EB1: the vision-nearer release does not apply while XCP is no farther than the camera point (it only ever
+                                    #     dropped a MORE closing source there; a replayed hard-braking lead lost its pairing 5.4 s before the bookmark)
+XCP_LOW_SIDE_MAX_D_M = 70.0         # T1: ... only for list points at or inside this range (slowdowns the list never confirmed: 10 -> 3 episodes)
+XCP_LEAD_SPEED_FLOOR = True         # T2: a paired lead's ground speed is not published below min(0, measured list ground speed)
+                                    #     (negative lead speed at the end of stops: 6 of 6 events on 2026-12-11 down to <= 0.6 s below -0.5 m/s)
+# --- Bosch hold: keep leadOne for a short time when the vision gate drops a list lead but the same
+# --- Bosch-list track is still there, in lane (leadOne only; behind the assist switch and LEAD_HOLD_ENABLED) ---
+LEAD_HOLD_ENABLED = True     # the hold acts only with the assist switch on; a module flag so a replay can switch it off
+LEAD_HOLD_MAX_S = 2.0        # max hold time since the first cycle without a base lead (s)
+LEAD_HOLD_LANE_M = 1.2       # max |track.yRel - model path left at the track dRel| for the track to count as in lane (m)
+LEAD_HOLD_RANGE_M = 2.5      # floor of the range gate: the track dRel must be within this of the prediction (m)
+LEAD_HOLD_RANGE_FRAC = 0.06  # the range gate grows with the remembered range: max(LEAD_HOLD_RANGE_M, this * dRel)
+LEAD_HOLD_MIN_V_EGO = 3.0    # no hold below this ego speed (m/s)
+# --- Early confirm: publish the nearest persistent in-lane list track when the base lead is absent,
+# --- a vision lead (slot 0/1) tags it, and the track has been the nearest in-lane one for LEAD_EARLY_MIN_S
+# --- (leadOne only; behind the assist switch and LEAD_EARLY_ENABLED) ---
+LEAD_EARLY_ENABLED = True    # a module flag so a replay can switch the early confirm off
+LEAD_EARLY_MIN_S = 0.5       # the track must have been the nearest in-lane one continuously this long (s)
+LEAD_EARLY_VISION_PROB = 0.20  # min RAW model-lead prob (unfiltered) for a slot to tag the candidate
+LEAD_EARLY_LANE_M = 1.2      # base of the widened lane gate: |yRel - path left| < this + slope * dRel (m)
+LEAD_EARLY_LANE_SLOPE = 0.0  # 0 = the same lane gate as the hold, so an early-confirmed lead is not
+                             # dropped by the hold's gate one cycle later
+LEAD_EARLY_RANGE_M = 5.0     # base of the vision-tag range gate: |lead x - dRel| <= this + frac * dRel (m)
+LEAD_EARLY_RANGE_FRAC = 0.15 # the vision-tag range gate grows with the candidate range (fraction of dRel)
+LEAD_EARLY_MIN_V_EGO = 3.0   # no early confirm below this ego speed (m/s)
+LEAD_EARLY_MIN_RANGE_M = 2.0 # tracks closer than this are not candidates (m)
+# --- Lead vote 2026-12-13. A 2-of-3 vote on the list speed MEASUREMENT of an UNPAIRED track, applied
+# --- before the measurement enters the filters: the new-track KF seed, the track.update vRel/vLead, the
+# --- base_kf update (the camera KF that feeds the published vLead/vLeadK/aLeadK of an unpaired track
+# --- through the R4 shadow), and the published camera fallback cam_vrel. Rule in plain words: for a list
+# --- track with no XCP match this cycle (after the R1/R6 filters), if BOTH (a) the vision-lead vRel
+# --- (prob >= XCP_VOTE_VISION_PROB and |vision x - dRel| <= max(XCP_VOTE_VISION_RANGE_M,
+# --- XCP_VOTE_VISION_RANGE_FRAC * dRel)) and (b) the NEAREST measured in-path XCP row (|yRel| <=
+# --- XCP_VOTE_INPATH_Y_M) within XCP_VOTE_XCP_RANGE_M of the track dRel exist AND agree with each other
+# --- within XCP_VOTE_AGREE_MPS, the measurement is raised to at least min(refA, refB) - XCP_VOTE_MARGIN_MPS.
+# --- Never lowers. Also: the aLeadK the R4 shadow publishes for an unpaired track is clamped at
+# --- BOSCH_A_LEAD_ACCEL_MIN (the main filter's published clamp; base_kf itself is not clamped), and when
+# --- the vote bounds a cycle's measurement of a track younger than XCP_VOTE_RESEED_S, base_kf and the
+# --- main kf are re-seeded once per track at the bounded speed with zero acceleration, so the
+# --- creation-seed step is not read as a lead deceleration. Evidence: a new unpaired list track whose first
+# --- measured speeds stepped the fresh camera filter (vLead 22.5 -> 15.6 m/s, aLeadK -6 .. -9.6) while vision
+# --- and the radar row agreed on about -2 m/s; replayed on 16 routes / 6.62 engaged h (REPORT_cl_u4.txt).
+# --- XCP_LEAD_VOTE False = bit-identical to 592de84b41.
+XCP_LEAD_VOTE = True                # master switch for the lead vote inside the armed policy
+XCP_VOTE_MARGIN_MPS = 3.0           # the bound is min(refA, refB) - this (m/s)
+XCP_VOTE_AGREE_MPS = 3.0            # refA and refB must agree within this (m/s)
+XCP_VOTE_VISION_PROB = 0.9          # min RAW vision-lead prob for reference (a)
+XCP_VOTE_VISION_RANGE_M = 10.0      # vision-tag range gate floor (m)
+XCP_VOTE_VISION_RANGE_FRAC = 0.2    # ... grows with the track range (fraction of dRel)
+XCP_VOTE_XCP_RANGE_M = 3.0          # ref (b) same object: |row - track dRel| <= this + FRAC*dRel (m)
+XCP_VOTE_XCP_RANGE_FRAC = 0.10
+XCP_VOTE_INPATH_Y_M = 1.2           # in-path gate on the XCP row yRel (m)
+XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
+# Our lead policy (R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote): armed only when radard reads the
+# XCP Lead Policy (Alpha) setting on at start-up (arm_lead_policy). False = the upstream XCP assist exactly, whatever the flags above say.
+XCP_LEAD_POLICY: bool = False
 
 
-def _xcp_target_qualifies(
+def arm_lead_policy(on: bool) -> None:
+  global XCP_LEAD_POLICY
+  XCP_LEAD_POLICY = bool(on)
+
+
+def _xcp_target_qualifies(t: dict[str, Any], point, v_ego: float, **kw) -> tuple[bool, float]:
+  """Policy on: R2/T1 gate first; if it rejects, exactly the policy-off gate (R2 only ever adds pairings, never removes one)."""
+  ok = _xcp_qualifies(t, point, v_ego, **kw)
+  if ok[0] or not (XCP_LEAD_POLICY and XCP_R2_CLUSTER_GATE):
+    return ok
+  return _xcp_qualifies(t, point, v_ego, pure_off=True, **kw)
+
+
+def _xcp_qualifies(
   t: dict[str, Any],
   point,
   v_ego: float,
@@ -369,6 +469,9 @@ def _xcp_target_qualifies(
   hyst_release: bool | None = None,
   refuse_key: tuple[Any, Any] | None = None,
   dv_grace: bool = False,
+  pure_off: bool = False,
+  prev_v: float | None = None,
+  model_leads: list[tuple[float, float]] | None = None,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -405,6 +508,15 @@ def _xcp_target_qualifies(
   pd = float(point.dRel)
   py = float(point.yRel)
   pv = float(point.vRel)
+  low_side_dv = XCP_LOW_SIDE_MAX_DV_MPS if (XCP_LEAD_POLICY and XCP_LEAD_TWEAKS and not pure_off and pd <= XCP_LOW_SIDE_MAX_D_M) else 0.0
+  if low_side_dv > 0.0 and XCP_LOW_SIDE_MODEL_MAX_DV_MPS > low_side_dv and model_leads and xv < pv - low_side_dv:
+    # T1b: XCP reads far more closing than the list point; allow it only when a confident model lead near the XCP range also reads more
+    # closing than the list point and XCP does not read much more closing than that model lead (never adds a pairing that adds less closing)
+    tol_d = max(10.0, XCP_LOW_SIDE_MODEL_D_FRAC * xd)
+    for md, mv in model_leads:
+      if abs(md - xd) <= tol_d and mv <= pv - XCP_LOW_SIDE_MODEL_MARGIN_MPS and xv >= mv - XCP_LOW_SIDE_MODEL_XCP_TOL_MPS:
+        low_side_dv = XCP_LOW_SIDE_MODEL_MAX_DV_MPS
+        break
   dy = abs(xy - py)
   # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
   # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
@@ -424,46 +536,71 @@ def _xcp_target_qualifies(
   else:
     op_confirmed = False
   dd_raw = abs(xd - pd)
-  allow_scale_alias = xd >= pd and (
-    op_confirmed or (pd >= XCP_ASSIST_SCALE_ALIAS_MIN_D_M and dy <= XCP_ASSIST_SCALE_ALIAS_MAX_DY_M and abs(py) <= 1.0)
-  )
-  non_stationary_closing = v_ego < 3.0 or (v_ego + xv) >= XCP_ASSIST_LOCKED_MIN_VLEAD_MPS
-  locked_lat_valid = (
-    xy != 0.0
-    and dy <= XCP_ASSIST_LOCKED_CLOSING_MAX_DY_M
-    and abs(py) <= XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M
-  )
-  allow_closing_dd = (
-    is_locked
-    and xd < pd
-    and xv < XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS
-    and locked_lat_valid
-    and non_stationary_closing
-  )
-  glitch = (
-    dv_grace
-    and is_locked
-    and locked_lat_valid
-    and non_stationary_closing
-    and XCP_ASSIST_MAX_DV_MPS < (xv - pv) <= XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS
-  )
-  if allow_scale_alias:
-    dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
-    max_dd = max(2.5, 0.12 * pd)
-    if stab_exit:
-      max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
-  elif allow_closing_dd:
-    dd = dd_raw
-    max_dd = max(XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M, XCP_ASSIST_LOCKED_CLOSING_DD_RATIO * pd)
+  glitch = False  # upstream glitch grace; the R2 path keeps its replay-validated behavior (no grace)
+  # defined in the non-R2 branch below; default False so the post-branch locked-closing DV check
+  # (which references them) is well-formed on the R2 path too
+  locked_lat_valid = False
+  non_stationary_closing = False
+  if XCP_LEAD_POLICY and XCP_R2_CLUSTER_GATE and not pure_off:
+    # R2: two-cluster range gate (near: X-d_cam in [NEAR_LO, NEAR_HI+slope*d]; far: [FAR_LO, FAR_HI] and
+    # |Vx - ref| <= FAR_MAX_DV, ref = prev_v (track's last paired XCP vRel) else camera vRel).
+    dd_cam = xd - pd
+    near_hi = XCP_R2_NEAR_HI_M + XCP_R2_NEAR_SLOPE * pd
+    near_lo = XCP_R2_NEAR_LO_M if xy else max(XCP_R2_NEAR_LO_M, -2.0)  # yRel 0.0 = no real lateral: keep the narrow bound
+    near_ok = near_lo <= dd_cam <= near_hi
+    far_ok = (
+      XCP_R2_FAR_CLUSTER
+      and XCP_R2_FAR_LO_M <= dd_cam <= XCP_R2_FAR_HI_M
+      and (abs(xv - (pv if prev_v is None else prev_v)) <= XCP_R2_FAR_MAX_DV or (low_side_dv > 0.0 and 0.0 < (pv - xv) <= low_side_dv))
+    )
+    if not (near_ok or far_ok):
+      return False, math.inf
+    # score distance to the allowed region (0 inside); a near-cluster match always scores first
+    if near_ok:
+      dd = max(0.0, near_lo - dd_cam, dd_cam - near_hi)
+    else:
+      dd = max(0.0, XCP_R2_FAR_LO_M - dd_cam, dd_cam - XCP_R2_FAR_HI_M)
   else:
-    dd = dd_raw
-    max_dd = max(2.5, 0.08 * pd)
-    if stab_exit:
-      max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
-  if glitch:
-    max_dd = max(max_dd, XCP_ASSIST_GLITCH_MAX_DD_M)
-  if dd > max_dd:
-    return False, math.inf
+    allow_scale_alias = xd >= pd and (
+      op_confirmed or (pd >= XCP_ASSIST_SCALE_ALIAS_MIN_D_M and dy <= XCP_ASSIST_SCALE_ALIAS_MAX_DY_M and abs(py) <= 1.0)
+    )
+    non_stationary_closing = v_ego < 3.0 or (v_ego + xv) >= XCP_ASSIST_LOCKED_MIN_VLEAD_MPS
+    locked_lat_valid = (
+      xy != 0.0
+      and dy <= XCP_ASSIST_LOCKED_CLOSING_MAX_DY_M
+      and abs(py) <= XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M
+    )
+    allow_closing_dd = (
+      is_locked
+      and xd < pd
+      and xv < XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS
+      and locked_lat_valid
+      and non_stationary_closing
+    )
+    glitch = (
+      dv_grace
+      and is_locked
+      and locked_lat_valid
+      and non_stationary_closing
+      and XCP_ASSIST_MAX_DV_MPS < (xv - pv) <= XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS
+    )
+    if allow_scale_alias:
+      dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
+      max_dd = max(2.5, 0.12 * pd)
+      if stab_exit:
+        max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
+    elif allow_closing_dd:
+      dd = dd_raw
+      max_dd = max(XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M, XCP_ASSIST_LOCKED_CLOSING_DD_RATIO * pd)
+    else:
+      dd = dd_raw
+      max_dd = max(2.5, 0.08 * pd)
+      if stab_exit:
+        max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
+    if glitch:
+      max_dd = max(max_dd, XCP_ASSIST_GLITCH_MAX_DD_M)
+    if dd > max_dd:
+      return False, math.inf
   dv = abs(xv - pv)
   if pv <= -11.5 and xv <= pv + 1.0:
     if dv > 25.0:
@@ -473,7 +610,7 @@ def _xcp_target_qualifies(
       return False, math.inf
   elif glitch:
     pass
-  elif dv > XCP_ASSIST_MAX_DV_MPS:
+  elif dv > (low_side_dv if (low_side_dv > 0.0 and xv < pv) else XCP_ASSIST_MAX_DV_MPS):
     return False, math.inf
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
 
@@ -520,7 +657,7 @@ def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool
   Vision >5 m nearer than XCP releases. The camera point >5 m nearer releases unless that vision lead agrees with XCP (within 5 m): then the
   camera point is the outlier (route B t=1607 and t=1739-1772: bank point 6-9 m nearer than both XCP and vision) and holding XCP is right."""
   vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
-  if vd is not None and (xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
+  if vd is not None and (xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M and not (XCP_EB1_KEEP_NEARER and xd <= pd):
     return True
   if (xd - pd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
     return vd is None or abs(xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M
@@ -609,6 +746,14 @@ class Track:
     self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
+    self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
+    self.xcp_hold_age: float = -1.0              # R3: s since pairing loss; -1 = not in a hold
+    self.xcp_speed_applied: bool = False         # this cycle the radar dictated the published speed
+    self.xcp_publishing_fallback: bool = False   # this cycle the published speed is the camera fallback
+    self.cam_vrel: float = 0.0                   # R4: the raw camera point vRel this cycle (the off path's vRel)
+    self.vRel: float = 0.0                       # set by update(); 0.0 until the first update
+    self.first_seen_ns: int = 0                  # lead vote: mono_ns the track first appeared (set in update_tracks); 0 = unknown
+    self.vote_reseeded = False                   # lead vote: the bounded-measurement re-seed has fired for this track
 
   def update(
     self,
@@ -622,6 +767,7 @@ class Track:
     kf_v_lead: float | None = None,
     xcp_kf_state: tuple[float, float] | None = None,
     hist_d_rel: float | None = None,
+    count: bool | None = None,
   ):
     self.dRel = d_rel
     self.range_history.append(float(d_rel if hist_d_rel is None else hist_d_rel))
@@ -631,6 +777,11 @@ class Track:
     self.measured = measured
     if measurement_update is None:
       measurement_update = True
+    # cnt gates lead-existence decisions (the low-speed override); it must advance on the same
+    # cycles with the assist on as with it off (measured_base), so the assist branches pass
+    # count=measured_base independently of their speed (measurement_update) choice.
+    if count is None:
+      count = measurement_update
     if xcp_kf_state is not None:
       self.kf.set_x([[float(xcp_kf_state[0])], [float(xcp_kf_state[1])]])
     elif measurement_update and self.cnt > 0:
@@ -643,6 +794,7 @@ class Track:
       else:
         self.aLeadTau.update(0.0)
       self.aLeadTau.x = max(self.aLeadTau.x, BOSCH_A_LEAD_ACCEL_TAU_MIN)
+    if count:
       self.cnt += 1
     # Published value only; the KF accel state (and the tau decision above) keep the unclamped estimate.
     self.aLeadK = max(self.aLeadK, BOSCH_A_LEAD_ACCEL_MIN)
@@ -1179,8 +1331,15 @@ class XcpRangeAuthority:
       self._acc_tracks = tracks
       self._acc_target = None
       self._accord_comp_update(output[0], model_leads)
-    return [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
-            for index, lead in enumerate(output)]
+    out = [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
+           for index, lead in enumerate(output)]
+    # Observed (limited road evidence): reversing at 0.5 m/s, xcp_fallback lead, published leadOne dRel -1.4 then -0.6 m, which fired FCW.
+    # XCP range authority / the bridge publish the signed XCP dRel_m as is, so a target at or behind the sensor goes negative. Bound it to a
+    # small positive range; the lead stays (D-041: publish a bound, never delete). Camera-list and vision leads are not touched by this.
+    for i, lead in enumerate(out):
+      if lead.get('present', False) and float(lead['dRel']) < XCP_MIN_PUBLISHED_D_M:
+        out[i] = {**lead, 'dRel': XCP_MIN_PUBLISHED_D_M}
+    return out
 
 
 def accord_stop_car(car_fingerprint: str) -> bool:
@@ -1353,7 +1512,11 @@ def _parse_ns_int(val: Any) -> int:
     return 0
 
 
-class BoschALeadPolicy:
+from openpilot.starpilot.car.honda import radar_lead_policy as _lead_policy
+from openpilot.starpilot.car.honda.radar_lead_policy import LeadPolicyMixin, _xcp_velocity_fresh  # noqa: F401
+
+
+class BoschALeadPolicy(LeadPolicyMixin):
   def _reset_preferred_stale_evidence(self, lead_index: int, track_id: int = -1) -> None:
     self.preferred_stale_track_ids[lead_index] = track_id
     self.preferred_challenger_stale_counts[lead_index] = 0
@@ -1471,6 +1634,24 @@ class BoschALeadPolicy:
     # caller does not pass the fingerprint it is read from CarParams (unreadable -> '' -> every car's R2 path, unchanged).
     fingerprint = _car_fingerprint_from_params() if car_fingerprint is None else str(car_fingerprint)
     self.xcp_range = XcpRangeAuthority(accord_stop=accord_stop_car(fingerprint))
+    # R4: shadow witness/slow-bound that always see the raw camera lead, so an unpaired track can
+    # publish exactly the assist-off value (their state kept warm through the paired stretches).
+    self.camera_witness_shadow = CameraWitness()
+    self.camera_slow_bound_shadow = CameraSlowBound()
+    self._shadow_published: list[dict[str, Any] | None] = [None, None]
+    # Bosch hold (leadOne only): the previously published leadOne is the only state the hold may remember
+    self.lead_hold_active = False          # this cycle leadOne is a held list track (exposed for logging/tests)
+    self.lead_hold_age_s = 0.0             # s since the first cycle without a base lead (exposed for logging/tests)
+    self._lead_hold_started_ns = 0         # mono_ns of the first cycle without a base lead; 0 = the clock is not running
+    self._last_published_lead_one: dict[str, Any] | None = None  # the previous cycle's published leadOne
+    self._last_published_lead_one_ns = 0   # mono_ns of that publication cycle
+    # Early confirm (leadOne only): the persistence run of the nearest in-lane list track
+    self.lead_early_active = False         # this cycle leadOne is an early-confirmed list track (exposed for logging/tests)
+    self._lead_early_id = -1               # track id of the currently tracked nearest in-lane track
+    self._lead_early_drel = 0.0            # its dRel at the last tracked cycle (for the continuity prediction)
+    self._lead_early_vrel = 0.0            # its vRel at the last tracked cycle
+    self._lead_early_last_ns = 0           # mono_ns of the last tracked cycle
+    self._lead_early_start_ns = 0          # mono_ns when the current continuous run started; 0 = no run
 
   def set_xcp_snapshot(self, snapshot: dict[str, Any] | None, *, mono_ns: int | None = None) -> None:
     """Inject an XCP snapshot (from rlog xcp_array_b_20hz or /dev/shm JSON) for offline replay/tests."""
@@ -1572,6 +1753,8 @@ class BoschALeadPolicy:
     dv_grace_ids: set[int] | None = None,
     link_keep_ids: set[int] | None = None,
     vision_ds: list[float] | None = None,
+    prev_vs: dict[int, float] | None = None,
+    model_leads: list[tuple[float, float]] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1607,8 +1790,9 @@ class BoschALeadPolicy:
         ok, cost = _xcp_target_qualifies(
           t, point, v_ego, locked_slot_key=locked_sk,
           hyst_release=None if release_ids is None else identifier in release_ids,
-          refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
+          refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
           dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
+          model_leads=model_leads,
         )
         if (
           not ok
@@ -1691,6 +1875,14 @@ class BoschALeadPolicy:
     vision_ds: list[float] = []
     if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or LEAD_STAB_XCP_LINK_KEEP):
       vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
+    model_leads: list[tuple[float, float]] = []
+    if xcp_snapshot is not None:
+      try:
+        model_leads = [
+          (float(ld.x[0]) - RADAR_TO_CAMERA, float(ld.v[0]) - self.v_ego) for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN
+        ]
+      except (AttributeError, IndexError, TypeError, ValueError):
+        model_leads = []
     link_keep_ids: set[int] | None = None
     keep_hold_ids: set[int] = set()
     if LEAD_STAB_XCP_LINK_KEEP and xcp_snapshot is not None and locked_slot_keys:
@@ -1759,8 +1951,8 @@ class BoschALeadPolicy:
     matches = (
       self._match_xcp_targets_one_to_one(
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids, refuse_keys=refuse_keys,
-        dv_grace_ids=dv_grace_ids, link_keep_ids=link_keep_ids,
-        vision_ds=vision_ds,
+        dv_grace_ids=dv_grace_ids, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
+        prev_vs=self._lead_policy_prev_vs(), model_leads=model_leads,
       )
       if xcp_snapshot is not None
       else {}
@@ -1768,15 +1960,30 @@ class BoschALeadPolicy:
     for identifier, point in points.items():
       v_lead_base = float(point.vRel + radar.v_ego_hist[0])
       measured_base = bool(point.deprecated.measured and fresh)
+      leads_v3 = sm['modelV2'].leadsV3
+      # lead vote: the vision reference is the slot-0 model lead; None when the lead list is empty (tests)
+      vote_vrel = self._xcp_lead_vote_vrel(float(point.dRel), float(point.vRel), leads_v3[0] if len(leads_v3) > 0 else None, now_ns, point.trackId)
+      vote_vlead_base = vote_vrel + float(radar.v_ego_hist[0])
       existing_track = self.tracks.get(identifier)
+      if (XCP_LEAD_VOTE and existing_track is not None and not existing_track.vote_reseeded
+          and existing_track.first_seen_ns > 0
+          and now_ns - existing_track.first_seen_ns < int(XCP_VOTE_RESEED_S * 1e9)
+          and math.isfinite(vote_vrel) and vote_vrel > float(point.vRel) + 1e-9):
+        # lead vote: the vote bounded this cycle's measurement of a track younger than XCP_VOTE_RESEED_S:
+        # re-seed base_kf and the main kf (both seeded (v_lead, 0.0) at Track init) at the bounded speed
+        # with zero acceleration, once per track, so the creation-seed step is not read as a lead deceleration.
+        existing_track.base_kf.set_x([[float(vote_vlead_base)], [0.0]])
+        existing_track.kf.set_x([[float(vote_vlead_base)], [0.0]])
+        existing_track.vote_reseeded = True
       if not self.xcp_assist:
         if existing_track is None:
-          existing_track = Track(identifier, v_lead_base, radar.kalman_params)
+          existing_track = Track(identifier, vote_vlead_base, radar.kalman_params)  # lead vote: bounded seed
+          existing_track.first_seen_ns = now_ns
           self.tracks[identifier] = existing_track
         track = existing_track
         track.xcp_active = False
-        track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, measured_base)
-      else:
+        track.update(point.dRel, point.yRel, vote_vrel, vote_vlead_base, measured_base, measured_base)
+      elif not XCP_LEAD_POLICY:
         if existing_track is None:
           existing_track = Track(identifier, v_lead_base, radar.kalman_params)
           self.tracks[identifier] = existing_track
@@ -1884,6 +2091,10 @@ class BoschALeadPolicy:
           else:
             track.xcp_active = False
             track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, measured_base)
+      else:
+        track = self._lead_policy_update_track(identifier, point, radar, now_ns, matches, existing_track, v_lead_base, measured_base,
+                                               vote_vrel, vote_vlead_base)
+      track.cam_vrel = vote_vrel if track.xcp_publishing_fallback else float(point.vRel)  # lead vote: the R4 shadow publishes this as vRel
       track.direct = bool(point.deprecated.measured)
       if not track.direct:
         # A range-based coast can close faster than its frozen velocity filter.
@@ -1918,10 +2129,20 @@ class BoschALeadPolicy:
       )
       for index in range(2)
     ]
+    log_times = getattr(sm, 'logMonoTime', None)
+    now_ns = max(
+      int(log_times.get('modelV2', 0) or 0),
+      int(log_times.get('radarTracks', 0) or 0),
+    ) if isinstance(log_times, dict) else 0
+    if now_ns <= 0:
+      now_ns = time.monotonic_ns()
+    self._apply_lead_hold(sm, radar, output, now_ns)  # before the later stages: a held lead is a list lead to them
     output[0] = self._filter_post_standstill_lead(output[0])
     lead_probs = [radar.lead_prob_filters[index].x for index in range(2)]
     lead_tracks = [self.tracks.get(int(lead.get('radarTrackId', -1))) if lead.get('present', False) and lead.get('radar', False)
                    else None for lead in output]
+    if self.xcp_assist and XCP_LEAD_POLICY and XCP_R4_OFF_FALLBACK:
+      self._lead_policy_warm_shadow(output, lead_tracks, lead_probs, leads, model_v_ego)
     if HELD_VREL_SLOPE_BOUND_ENABLED:
       # Before the witness stages see the lead; track.vRel stays raw (the witness's camera_contradiction reads it).
       output = [held_vrel_bound(lead, track) if held_vrel_active(track) else lead for lead, track in zip(output, lead_tracks, strict=False)]  # ty: ignore[invalid-argument-type]
@@ -1942,6 +2163,8 @@ class BoschALeadPolicy:
       urgent_v_rels,
     )
     output = self.camera_slow_bound.apply(output, leads, self.v_ego, model_v_ego, lead_probs)
+    if self.xcp_assist and XCP_LEAD_POLICY:
+      output = self._lead_policy_apply_shadow(output, lead_tracks)
     if NEAR_NEWBORN_BOUND:
       output = self.near_newborn_bound.apply(output, leads, self.tracks, lead_probs, float(self.starpilot_toggles.lead_detection_probability),
                                              self.v_ego, model_v_ego)
@@ -1958,4 +2181,11 @@ class BoschALeadPolicy:
         self.prev_lead_track_ids[index] = -1
         self._reset_preferred_stale_evidence(index)
     self._remember_post_standstill_state(bool(sm['carState'].standstill), bool(output[0].get('present', False)))
+    if self.xcp_assist and XCP_LEAD_POLICY and LEAD_HOLD_ENABLED:
+      # the Bosch hold may only remember the PUBLISHED leadOne (after every stage), from the last cycle
+      self._last_published_lead_one = output[0]
+      self._last_published_lead_one_ns = now_ns
     return output
+
+
+_lead_policy.R = sys.modules[__name__]  # the moved lead-policy code reads this module's (monkeypatchable) globals

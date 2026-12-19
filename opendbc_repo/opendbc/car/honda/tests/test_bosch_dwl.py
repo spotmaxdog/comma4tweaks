@@ -330,3 +330,80 @@ def test_shared_deadband_request():
 def test_glide_gas_is_near_zero_torque():
   # 0x130 ENGINE_TORQUE_ESTIMATE crossed zero near gas 20-50 on route 00000005--252bea28c6; the lookup's 145 pushed
   assert 20.0 <= GLIDE_GAS <= 50.0
+
+
+# ---- lead following (update_lead_follow, lead_soft_start) -------------------------------------------------------------
+
+LEAD_V = 16.0  # m/s, above MIN_SPEED
+
+
+def _lead(dwl, force, edge_braking=False, v=LEAD_V, state=PID):
+  return dwl.update_lead_follow(force, v, state, edge_braking)
+
+
+def test_lead_follow_coasts_between_the_brake_and_the_load_thresholds():
+  dwl = DriveWithLoad(DT)
+  for force in (-0.29, -0.2, -0.05, 0.0, 0.05, 0.14):
+    assert _lead(dwl, force) == (0.0, False)
+    assert dwl.mode == MODE_GLIDE and dwl.lead_active and not dwl.fast_glide
+
+
+def test_lead_follow_loads_above_the_enter_threshold_with_hysteresis():
+  dwl = DriveWithLoad(DT)
+  assert _lead(dwl, bc.LEAD_LOAD_ENTER + 0.01) == (bc.LEAD_LOAD_ENTER + 0.01, False) and dwl.mode == MODE_LOAD
+  # stays loaded down to the exit threshold, glides again below it
+  assert _lead(dwl, bc.LEAD_LOAD_EXIT + 0.01)[1] is False and dwl.mode == MODE_LOAD
+  assert _lead(dwl, bc.LEAD_LOAD_EXIT - 0.01) == (0.0, False) and dwl.mode == MODE_GLIDE
+  # and needs the enter threshold again to load
+  assert _lead(dwl, bc.LEAD_LOAD_EXIT + 0.01) == (0.0, False) and dwl.mode == MODE_GLIDE
+
+
+def test_lead_follow_brakes_only_below_the_brake_threshold():
+  dwl = DriveWithLoad(DT)
+  force, brakes = _lead(dwl, bc.LEAD_BRAKE_FORCE - 0.01)
+  assert (force, brakes) == (bc.LEAD_BRAKE_FORCE - 0.01, True) and dwl.mode == MODE_PASS
+  # a real slowdown is never coasted, however deep
+  assert _lead(dwl, -2.0) == (-2.0, True)
+
+
+def test_lead_follow_leaves_the_release_to_the_brake_edge():
+  dwl = DriveWithLoad(DT)
+  # the edge is braking (its own -0.02 release and 1.5 s hold decide): a force near zero must not coast it out
+  for force in (-0.25, -0.1, -0.01, 0.1):
+    assert _lead(dwl, force, edge_braking=True) == (force, True) and dwl.mode == MODE_PASS
+  # once the edge has released the coast band takes over
+  assert _lead(dwl, -0.1, edge_braking=False) == (0.0, False)
+
+
+def test_lead_follow_is_stock_below_min_speed_and_off_pid():
+  dwl = DriveWithLoad(DT)
+  assert _lead(dwl, -0.1, v=bc.MIN_SPEED - 0.5) == (-0.1, True) and not dwl.lead_active and dwl.mode == MODE_PASS
+  assert _lead(dwl, -0.1, state=bc.LongCtrlState.stopping) == (-0.1, True) and not dwl.lead_active
+  assert _lead(dwl, -0.1, state=bc.LongCtrlState.off) == (-0.1, True) and not dwl.lead_active
+
+
+def test_lead_follow_clears_the_cruise_state():
+  dwl = DriveWithLoad(DT)
+  _run(dwl, 20, -1.0, 22.0, 20.0, raw_accel=-1.0)  # a cruise-source brake hold
+  _lead(dwl, 0.0)
+  assert not (dwl.braking or dwl.hold_braking or dwl.recovering or dwl.gliding_down or dwl.fast_glide)
+
+
+def test_lead_soft_start_ramps_in_from_zero_and_never_exceeds_the_request():
+  assert bc.lead_soft_start(-0.4, 0.0) == 0.0
+  assert abs(bc.lead_soft_start(-0.4, bc.LEAD_SOFT_START_S / 2) + 0.2) < 1e-9
+  assert bc.lead_soft_start(-0.4, bc.LEAD_SOFT_START_S) == -0.4
+  assert bc.lead_soft_start(-0.4, 5.0) == -0.4
+  for t in np.linspace(0.0, 1.0, 21):
+    assert -0.5 <= bc.lead_soft_start(-0.5, float(t)) <= 0.0
+
+
+def test_lead_soft_start_never_delays_a_hard_request_or_touches_gas():
+  assert bc.lead_soft_start(bc.LEAD_SOFT_START_SKIP, 0.0) == bc.LEAD_SOFT_START_SKIP
+  assert bc.lead_soft_start(-2.5, 0.0) == -2.5
+  assert bc.lead_soft_start(0.3, 0.0) == 0.3
+  assert bc.lead_soft_start(0.0, 0.0) == 0.0
+
+
+def test_glide_gas_is_20():
+  assert GLIDE_GAS == 20.0

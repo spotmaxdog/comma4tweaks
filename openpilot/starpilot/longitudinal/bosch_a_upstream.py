@@ -103,7 +103,9 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     return self.cruise_deadband.error(v_cruise, v_ego, active=not reset_state, dt=self.dt,
                                       v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS)
 
-  def update(self, sm, *, cruise_ceiling=None):
+  def update(self, sm, **kwargs):
+    # forwards every keyword plannerd passes (cruise_ceiling, stop_plan, stop_room, wheel_coast, ...): the pinned update()
+    # gains new ones with each upstream merge, and a fixed list here would crash the planner on the Accord
     self._frame_sm = sm
     self._frame_speed_error = None
     stock_get_cruise_accel = _upstream.get_cruise_accel
@@ -119,7 +121,7 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     try:
       if self.cruise_deadband is not None:
         _upstream.get_cruise_accel = get_cruise_accel  # the pinned update() resolves it at call time; single-threaded
-      return super().update(sm, cruise_ceiling=cruise_ceiling)
+      return super().update(sm, **kwargs)
     finally:
       _upstream.get_cruise_accel = stock_get_cruise_accel
       self._frame_sm = None

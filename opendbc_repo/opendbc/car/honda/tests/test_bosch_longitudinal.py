@@ -279,7 +279,7 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
   import numpy as np
   from opendbc.car import DT_CTRL
   from opendbc.car.honda.bosch_longitudinal import (BoschABrakeEdge, get_honda_bosch_wind_brake_mps2)
-  from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
+  from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation
   from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 
   class Before:
@@ -292,7 +292,9 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
       self.bosch_last_gas = 0.0
       self.accel = 0.0
       self.brake_edge = BoschABrakeEdge(2 * DT_CTRL)
-      self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL)
+      # the Accord's own calibration (brake_onset.BRAKE_ONSET_CALIB, owner 2026-12-18); the rest of the path is the pinned reference
+      gain, tau, cap = BRAKE_ONSET_CALIB[CAR.HONDA_ACCORD]
+      self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL, gain=gain, tau_s=tau, max_relief=cap)
       # the Accord keeps the low-speed extra brake down to a crawl (bosch_low_speed_brake.V_HOLD_MIN)
       self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL, hold_to_crawl=True)
 

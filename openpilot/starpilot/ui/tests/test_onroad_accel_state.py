@@ -7,7 +7,7 @@ from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservati
 
 
 def glide(**kw):
-  args = dict(gate=True, long_active=True, brake_pressed=False, gas_pressed=False, raw_gas=30, accel_output=0.0)
+  args = dict(gate=True, long_active=True, brake_pressed=False, gas_pressed=False, raw_gas=20, accel_output=0.0)
   args.update(kw)
   return honda_glide(**args)
 
@@ -29,15 +29,15 @@ def test_source_ok():
 
 def test_glide_true_cases():
   assert glide()
-  assert glide(raw_gas=32.5)
-  assert glide(raw_gas=27.5)
+  assert glide(raw_gas=22.5)
+  assert glide(raw_gas=17.5)
   assert glide(accel_output=-0.3)
   assert glide(accel_output=0.4)
 
 
 @pytest.mark.parametrize('kw', [
   dict(gate=False), dict(long_active=False), dict(brake_pressed=True), dict(gas_pressed=True),
-  dict(raw_gas=0), dict(raw_gas=35), dict(raw_gas=27), dict(raw_gas=100), dict(raw_gas=None), dict(raw_gas=math.nan),
+  dict(raw_gas=0), dict(raw_gas=35), dict(raw_gas=27), dict(raw_gas=25), dict(raw_gas=17), dict(raw_gas=30), dict(raw_gas=100), dict(raw_gas=None), dict(raw_gas=math.nan),
   dict(accel_output=-0.31), dict(accel_output=0.41), dict(accel_output=None), dict(accel_output=math.nan),
 ])
 def test_glide_false_cases(kw):

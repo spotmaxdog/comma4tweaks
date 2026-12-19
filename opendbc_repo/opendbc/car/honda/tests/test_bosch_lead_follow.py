@@ -46,25 +46,26 @@ def test_a_cruise_plan_or_dwl_off_does_not_use_the_lead_band():
 
 
 def test_a_mild_lead_slowdown_coasts_but_a_real_one_brakes():
+  # at 18 m/s the road load is ~0.09, so plan accel -0.35 is force ~-0.26 (coast) and -0.5 is force ~-0.41 (brake)
   lon = accord()
-  assert run(lon, [-0.25] * 30)[-1][3] is False        # between -0.30 and -0.20: coast, no brake request
+  assert run(lon, [-0.35] * 30)[-1][3] is False
   lon = accord()
-  assert run(lon, [-0.4] * 30)[-1][3] is True          # below -0.30: brake request
+  assert run(lon, [-0.5] * 30)[-1][3] is True
 
 
 def test_the_first_touch_ramps_in_over_the_soft_start_time():
   lon = accord()
   run(lon, [0.0] * 20)
-  frames = run(lon, [-0.5] * 40)
+  frames = run(lon, [-0.5] * 60)
   braking = [f for f in frames if f[3]]
   assert braking, "the brake request must turn on"
-  first = braking[0][0]
-  assert first > -0.1                                    # starts near zero, not at the request
-  assert min(f[0] for f in braking) <= -0.45            # but reaches (about) the request
-  n = int(LEAD_SOFT_START_S / DT) + 3
-  # monotone: never softer after being harder during the ramp
-  accels = [f[0] for f in braking[:n]]
-  assert all(y <= x + 1e-9 for x, y in zip(accels, accels[1:]))
+  assert braking[0][0] > -0.1                            # starts near zero, not at the request
+  by_t = {round(i * DT, 3): f[0] for i, f in enumerate(braking)}
+  half = by_t[round(int(LEAD_SOFT_START_S / 2 / DT) * DT, 3)]
+  assert -0.35 < half < -0.15                            # about half of the request half way through the ramp
+  assert braking[int(LEAD_SOFT_START_S / DT) + 5][0] <= -0.45   # at the request after the ramp
+  accels = [f[0] for f in braking[:int(LEAD_SOFT_START_S / DT) + 3]]
+  assert all(y <= x + 1e-9 for x, y in zip(accels, accels[1:]))   # never softer once it got harder
 
 
 def test_a_hard_request_is_sent_in_full_with_no_ramp():

@@ -131,16 +131,20 @@ OVERSPEED_GLIDE_RESUME = GLIDE_EXIT_FORCE
 # Below this speed the normal gas/brake path runs (stop-and-go)
 MIN_SPEED = 8.0  # m/s, ~18 mph
 
-# Lead following (owner 2026-12-18, replay of 19 min of lead-following on routes 0d-17: reversals 3.9 -> 1.5 per minute, brake
-# onsets 3.3 -> 2.8, and no hard-brake frame delayed; docs of the sweep are in the session notes, REPLAY ONLY, not road-tested).
-# Under a lead plan (the stock path before) the plan's force stays in a coast band: zero-torque glide from LEAD_BRAKE_FORCE up
-# to LEAD_LOAD_ENTER, gas only above it (back to the glide under LEAD_LOAD_EXIT), a brake request only below LEAD_BRAKE_FORCE.
+# Lead following (owner 2026-12-18). Under a lead plan the stock path ran the gas lookup right down to force 0 and the gas
+# dithered (a 0.3 s dip to ~30 and back, 5.8 times a minute on routes 0d-17; real brake requests were only 1.4 a minute and
+# mostly real: median deepest ask -1.2 m/s^2). Replay of those 19 min with this band (force domain, REPLAY ONLY, never driven):
+# A-B-A reversals within 3 s 5.25 -> 1.18 a minute, episodes under 1 s 5.35 -> 1.70 a minute, 33 % of the time coasting, the
+# force asked but not delivered while coasting 0.09 mean / 0.23 p95 m/s^2. The band does not make braking rarer: the real brakes stay.
+# Under a lead plan the plan's force stays in a coast band: zero-torque glide from LEAD_BRAKE_FORCE up to LEAD_LOAD_ENTER, gas only
+# above it (back to the glide under LEAD_LOAD_EXIT), a brake request only below LEAD_BRAKE_FORCE (was -0.20, the stock edge's).
 # Once braking, the brake edge owns the release (its -0.02 release and 1.5 s hold), so a request that wobbles near zero cannot
 # end a brake early. No minimum hold on the coast: a hold would delay real braking (replay: up to 196 hard-brake frames).
 LEAD_BRAKE_FORCE = -0.30
 LEAD_LOAD_ENTER = 0.15
 LEAD_LOAD_EXIT = 0.08
-# First touch: a brake request that turns on under a lead ramps in from zero over this long, so the car does not step from a
+# First touch (the brake-edge on threshold moved from -0.20 to -0.30, so the first request can be 0.1 harder): a brake request that
+# turns on under a lead ramps in from zero over this long, so the car does not step from a
 # coast into the request. A request at or below LEAD_SOFT_START_SKIP is sent in full at once (never delays a real brake).
 LEAD_SOFT_START_S = 0.5
 LEAD_SOFT_START_SKIP = -0.6

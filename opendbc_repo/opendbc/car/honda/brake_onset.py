@@ -31,8 +31,8 @@ FADE_START_MPS2 = -3.0
 FADE_END_MPS2 = -3.5
 
 # Per-car (gain, tau_s[, max_relief]) calibrations. Unlisted cars keep (OVERSHOOT_GAIN, OVERSHOOT_TAU_S, MAX_RELIEF_MPS2).
-# HONDA_ACCORD (owner 2026-12-18, replay of 19 min of lead-following, REPLAY ONLY): gain 0.2 / relief cap 0.3 removes the
-# frames where a request of -0.35 or deeper was sent more than 0.3 m/s^2 softer (42 -> 0) at the price of a slightly
+# HONDA_ACCORD (owner 2026-12-18; replay of 19 min of lead-following through this class, REPLAY ONLY): gain 0.2 / relief cap 0.3
+# removes the frames where a request of -0.35 or deeper was sent more than 0.3 m/s^2 softer (42 -> 0) at the price of a slightly
 # harder first touch (onset jerk p95 0.93 -> 1.05); the first-touch ramp (bosch_dwl.lead_soft_start) now owns the softness.
 # HONDA_ODYSSEY_5G_MMR: static fit on 5 sustained braking events in route 156aa9e7e57ea4f6/00000009--040a14bfea
 # (segs 11, 12, 15, 23, 24; highway >= 18 m/s RMSE 0.220 -> 0.166 m/s^2, all-events RMSE 0.201 -> 0.184 m/s^2;

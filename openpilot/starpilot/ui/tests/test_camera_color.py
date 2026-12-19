@@ -101,7 +101,7 @@ def test_both_native_renderers_send_float_blend_and_current_stream_flags(module,
   assert calls[10] == (pytest.approx(strength), module.rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT)
   if road:
     curve, saturation = camera._frame_color()
-    expected_curve, expected_saturation = camera_color_curve(strength, bright=bright_video_enabled(None))
+    expected_curve, expected_saturation = camera_color_curve(strength, bright=bright_video_enabled(getattr(ui, 'params', None)))
     np.testing.assert_array_equal(curve, expected_curve)
     assert saturation == expected_saturation
   if module is large:

@@ -8,7 +8,6 @@ import pytest
 from openpilot.selfdrive.ui.onroad import cameraview as large
 from openpilot.selfdrive.ui.mici.onroad import cameraview as compact
 from openpilot.starpilot.ui.camera_color import camera_color_curve, road_color_strength
-from openpilot.starpilot.ui.onroad_bright_video import bright_video_enabled
 from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ui_fake
 
 
@@ -82,6 +81,8 @@ def test_both_native_renderers_send_float_blend_and_current_stream_flags(module,
   ui = camera_ui(lateral, longitudinal)
   monkeypatch.setattr(module, 'ui_state', ui)
   monkeypatch.setattr(module, 'device', NS(retain_camera_saturation=retain_saturation))
+  if hasattr(module, 'bright_video_enabled'):  # the compact view's setting is read from real Params; pin it off here
+    monkeypatch.setattr(module, 'bright_video_enabled', lambda _params: False)
   camera = object.__new__(module.CameraView)
   camera.close = Mock()
   camera.shader = object()
@@ -101,7 +102,7 @@ def test_both_native_renderers_send_float_blend_and_current_stream_flags(module,
   assert calls[10] == (pytest.approx(strength), module.rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT)
   if road:
     curve, saturation = camera._frame_color()
-    expected_curve, expected_saturation = camera_color_curve(strength, bright=bright_video_enabled(getattr(ui, 'params', None)))
+    expected_curve, expected_saturation = camera_color_curve(strength)
     np.testing.assert_array_equal(curve, expected_curve)
     assert saturation == expected_saturation
   if module is large:

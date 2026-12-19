@@ -248,7 +248,8 @@ def select(config: dict, labels: dict[str, str], transport: str, quirks: QuirkSt
     fix = next((fix for fix in MANUAL_FIXES if make in fix.makes and _opted_in(config, fix.id)), None)
     if fix is not None:
       return Selection(fix, len(fix.ladder), fix.ladder, quirks.generation)
-  for fix in IDENTITY_FIXES:
+  # an identity fix (Honda tva) keeps the old rule: never behind an adapter, never over a car profile
+  for fix in IDENTITY_FIXES if eligible(car_type, profile) else ():
     if identity_matches(fix, labels) and transport in fix.transports and config.get(fix.switch, True) is not False:
       return Selection(fix, len(fix.ladder), fix.ladder, quirks.generation)
   return None

@@ -303,7 +303,7 @@ class WheelSpeedGrade:
 def bosch_a_harness(cp):
   """A verified classic Bosch car running the Bosch-A radar harness (same car gate as BoschARadar)."""
   return (cp.carFingerprint in VERIFIED_BOSCH_A_CARS and not cp.radarUnavailable and
-          not cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD | HondaFlags.BOSCH_ALT_RADAR))
+          not cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
 
 
 def wheel_speed_grade_for(cp, coast_band_on: bool, dt: float) -> WheelSpeedGrade | None:

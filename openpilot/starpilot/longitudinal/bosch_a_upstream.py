@@ -49,14 +49,14 @@ START_FLOOR_D_MAX = 4.5  # m, bosch_a_stop_gap CRAWL_CLOSE_D_M (no gas inside it
 
 
 def start_speed_floor_enabled(CP) -> bool:
-  """HONDA_ACCORD two-motor hybrid on the Bosch-A harness with openpilot longitudinal; False for anything unreadable."""
+  """HONDA_ACCORD two-motor hybrid on the classic (not alt-radar) Bosch-A harness with openpilot longitudinal; False for anything unreadable."""
   if CP is None:
     return False
   try:
     from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
     from opendbc.car.honda.values import CAR, HondaFlags
     return bool(CP.brand == "honda" and CP.carFingerprint == CAR.HONDA_ACCORD and CP.openpilotLongitudinalControl and
-                CP.flags & HondaFlags.HYBRID and bosch_a_harness(CP))
+                CP.flags & HondaFlags.HYBRID and not CP.flags & HondaFlags.BOSCH_ALT_RADAR and bosch_a_harness(CP))
   except Exception:
     return False
 

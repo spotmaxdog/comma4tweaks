@@ -248,7 +248,9 @@ class RailMotion:
       self.last_set = now
     elif now - self.last_set <= .15:
       speed = self.speed  # Same dropout tolerance as the MAX display.
-    pinned = pinned or state.customization.get('autoHideWidgetBar') is False
+    # The confidence number lives in this bar: while it is shown the bar stays open, or the auto-hide default (upstream
+    # Redshift, full-width camera) leaves the number off-screen most of the time.
+    pinned = pinned or state.customization.get('autoHideWidgetBar') is False or bool(state.appearance.show_confidence_number)
     hold = cue in ('lead', 'stop', 'curve', 'slowdown', 'boost', 'speed', 'turn') or pinned
     if ((speed is not None and speed != self.speed) or (self.mode is not None and mode != self.mode) or
         (self.personality is not None and state.personality != self.personality) or (self.holding and not hold)):

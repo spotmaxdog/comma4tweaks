@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from openpilot.starpilot.ui.appearance_preferences import OnroadAppearance
 from openpilot.starpilot.ui.onroad_compact_widgets import RailMotion
 from openpilot.starpilot.ui.onroad_customization import validate_document
 from openpilot.starpilot.ui.onroad_state import OnroadInput, OnroadRequest, OnroadState, SpeedLimitObservation
@@ -11,7 +12,9 @@ from openpilot.starpilot.ui.presentation import Profile
 
 
 def drive():
-  return OnroadState(True, True, 15., 80., SpeedLimitObservation(), drive_frame=1, longitudinal_active=True)
+  # confidence number off: these tests exercise the auto-hide mechanism itself; the number pins the bar (test below)
+  return OnroadState(True, True, 15., 80., SpeedLimitObservation(), drive_frame=1, longitudinal_active=True,
+                     appearance=replace(OnroadAppearance(), show_confidence_number=False))
 
 
 def test_set_hold_exit_and_reverse():
@@ -105,3 +108,17 @@ def test_auto_hide_defaults_on_and_opt_out_pins_rail_and_sign():
   state.customization['autoHideWidgetBar'] = 0
   with pytest.raises(ValueError, match='widget bar'):
     validate_document(state.customization)
+
+
+def test_confidence_number_keeps_the_widget_bar_open():
+  """The confidence number is drawn in the widget bar, so showing it must keep the bar on screen (it was hidden by the
+  auto-hide default after the Redshift merge)."""
+  base = replace(drive(), longitudinal_active=False)
+  shown = replace(base, appearance=replace(base.appearance, show_confidence_number=True))
+  m = RailMotion()
+  for now in (0, 10, 30):
+    m.update(shown, 'cyan', 'gibbous', now)
+    assert m.open and m.rail == m.pair == 0, now
+  hidden = RailMotion()
+  hidden.update(base, 'cyan', 'gibbous', 0)
+  assert not hidden.open

@@ -34,6 +34,7 @@ from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
+from openpilot.starpilot.longitudinal.follow_gate import PARAM as FOLLOW_MPC_WINS_KEY
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
@@ -100,7 +101,8 @@ from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS a
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
-from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY, LEAD_POLICY_KEY as XCP_LEAD_POLICY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import ANCHOR_ONLY_KEY as XCP_ANCHOR_ONLY_KEY, KEY as XCP_RADAR_ASSIST_KEY
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
@@ -126,6 +128,7 @@ def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
+                                     FOLLOW_MPC_WINS_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -1453,9 +1456,11 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Turning this on turns off Set Speed Assist; the two never run together."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
-                                reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
-                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
-                                       "Turning this on turns off Add Extra Boost; the two never run together."))
+                                reason="Drive toward your set speed and following distance whenever the driving model holds back. " +
+                                       "The model still makes every slowdown."))
+      rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
+                                reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
+                                       "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
@@ -1474,7 +1479,7 @@ class FeatureSettingsOwner:
                                        "Factory cruise still uses the car’s minimum speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
-        rows.extend(self.honda_xcp_radar.rows())
+        rows.extend(self.honda_xcp_radar.toggle_rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1717,8 +1722,12 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
-    if key in (XCP_RADAR_ASSIST_KEY, XCP_LEAD_POLICY_KEY):
+    if key in (XCP_RADAR_ASSIST_KEY, XCP_ANCHOR_ONLY_KEY):
       return self.honda_xcp_radar.apply(request)
+    if key == XCP_AUTO_SETUP_KEY:
+      return self.honda_xcp_radar.apply_setup(request)
+    if key == XCP_AUTO_LOCK_KEY:
+      return self.honda_xcp_radar.apply_lock(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":

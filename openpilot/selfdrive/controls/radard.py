@@ -548,11 +548,14 @@ def main() -> None:
   from openpilot.starpilot.car.honda.xcp_radar_assist import enabled as xcp_assist_enabled
   honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
   if honda_bosch_a_xcp:
-    # Alpha lead policy on top of the assist (radar.py XCP_LEAD_POLICY): its own setting, read once at start-up
+    # Lead policy (radar.py XCP_LEAD_POLICY) follows the same combined toggle, read once at start-up
     from openpilot.starpilot.car.honda import radar as honda_radar
-    from openpilot.starpilot.car.honda.xcp_radar_assist import lead_policy_enabled
-    honda_radar.arm_lead_policy(lead_policy_enabled(params))
-    cloudlog.warning(f"radard xcp lead policy: {'on' if honda_radar.XCP_LEAD_POLICY else 'off'}")
+    from openpilot.starpilot.car.honda.xcp_radar_assist import anchor_only_enabled, lead_policy_enabled
+    honda_radar.arm_lead_policy(lead_policy_enabled(params, CP))
+    honda_radar.arm_anchor_only(honda_radar.XCP_LEAD_POLICY and anchor_only_enabled(params))
+    policy_state = 'on' if honda_radar.XCP_LEAD_POLICY else 'off'
+    anchor_state = 'on' if honda_radar.XCP_ANCHOR_ONLY else 'off'
+    cloudlog.warning(f"radard xcp lead policy: {policy_state}, anchor-only: {anchor_state}")
 
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input

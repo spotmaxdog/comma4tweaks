@@ -32,18 +32,31 @@ DESCRIPTIONS = {
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
+  'HondaXcpAnchorOnly': ('Limits radar lead selection to XCP-anchored tracks on top of XCP Radar Assist, which must be on: ' +
+                         'unanchored camera-bank tracks fall back to vision, and a 1 s kinematic hold bounded by camera speed bridges pairing drops.'),
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
-                         'only while fresh and from a range that matches the camera, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
-                         'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
+  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) after saving a factory backup of your radar's setting. " +
+                     'Required before the XCP Radar Assist toggle can be used (it stays Locked until this succeeds). ' +
+                     'To run: shift into Park with ignition ON (accessory or engine idling) and set Drive Mode to Offroad, then tap this row. ' +
+                     'Takes up to 3 minutes; openpilot pauses while it runs. Pre-mapped radar firmwares unlock immediately; unmapped firmwares ' +
+                     'capture a flash survey and verify automatically over your next drives. ' +
+                     'Shows Done (grayed out) once unlocked; use Lock XCP (back to stock) to revert anytime.'),
+  'xcp_auto_lock': ("Restores your Bosch radar's XCP access back to stock (off) and locks XCP Radar Assist. " +
+                    'Shift into Park with ignition ON and Drive Mode set to Offroad; takes under a minute. ' +
+                    'Cycle ignition OFF for 5 s afterward so the radar reloads stock settings.'),
   'AlphaHondaXcpRadarAssist': (
+    "If this row shows Locked: go to Vehicle Settings > Set up XCP automatically while parked with ignition ON " +
+    "and Drive Mode set to Offroad. That one-time setup backs up your radar setting, unlocks XCP, and enables this toggle. " +
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
-    "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
+    "tracking of the car ahead at 20 Hz: its range, closing speed, and acceleration. Normally " +
     "openpilot only sees the object list the camera publishes. " +
-    "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
-    "verified radar tracks. Off: no XCP reads at all."),
+    "On: reads XCP in its own process and blends the radar's own range and speed into verified radar tracks. " +
+    "It also applies the lead rules tuned on a 10th-gen Accord. The radar's speed is used only while it is fresh " +
+    "and from a range that matches the camera. A short hold covers a pairing that drops. A dropped in-lane lead " +
+    "is kept for up to 2 s. A lead the model also sees is picked up early. A camera speed that both the model " +
+    "and the radar contradict is voted down. Off: no XCP reads at all."),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
   'lane_change:pace': 'Sets how quickly steering moves into the adjacent lane. Higher values change lanes more quickly; lower values make steering gentler.',
   'lane_change:speed': ('Sets the lowest speed at which lane-change assistance can begin. ' +
@@ -104,8 +117,10 @@ DESCRIPTIONS = {
                          'Adjust the amount with your driving personality’s Boost Strength. ' +
                          'Lead spacing, stops, speed limits, curves and driver overrides still take priority. ' +
                          'Turning this on turns off Set Speed Assist; the two never run together.'),
-  'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
-                     'The model still makes every slowdown. Turns off Add Extra Boost while on.'),
+  'SetSpeedAssist': ('Drive toward your set speed and following distance whenever the driving model holds back. ' +
+                     'The model still makes every slowdown.'),
+  'StockFollowMpcWins': ("On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow distance for " +
+                         "your personality instead of letting the driving model hang back. Off: stock behavior."),
   'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
                                    '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
                                    'Applies with Set Speed Assist on too.'),
@@ -311,7 +326,7 @@ WHEEL_ACTIONS = {
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
-  'HondaXcpLeadPolicy': 'Applies on the next drive: radard reads this setting once when the car starts.',
+  'HondaXcpAnchorOnly': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',

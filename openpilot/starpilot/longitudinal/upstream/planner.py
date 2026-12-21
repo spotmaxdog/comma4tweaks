@@ -106,6 +106,10 @@ class LongitudinalPlanner:
     # Bosch-A stop hold + no gas inside the stop gap (always on for Bosch-A Hondas with the radar; bosch_a_stop_gap.py).
     from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)
+    # STOPPED-LEAD GAP (owner 2026-12-21): the compiled solver settles about 5.6 m behind a stopped lead; Bosch-A Hondas with the radar are
+    # shifted to follow_distance.STOP_GAP_TARGET_M (about 5 m reported) through the MPC's own stopped_lead_shift_m hook.
+    from openpilot.starpilot.longitudinal.follow_distance import STOPPED_LEAD_SHIFT_M
+    self.mpc.stopped_lead_shift_m = STOPPED_LEAD_SHIFT_M if self.bosch_a_stop_gap.enabled else None
     from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); same as the StarPilot planner (commaai/openpilot#39015)
     self.accel_boost = AccelBoost()  # upstream per-personality boost (commaai 7e5662a4db, 8ca7fef60d)

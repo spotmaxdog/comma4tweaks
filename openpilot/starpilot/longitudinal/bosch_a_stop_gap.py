@@ -35,18 +35,33 @@ So, on a Bosch-A Honda, with a radar lead:
      (or SAME_OBJECT_M beyond the vision lead) is another object and never carries a vision hold. Open-loop replay of
      routes 3-7 (no confirmation window): extra holds only on route 5 seg 4 and the two route 7 events, no phantom
      holds, both releases before the real launch.
+  4. Hold stability and the 5 m stop (owner 2026-12-21, route 00000026--c244d75759 206-245 s): the car sat 36 s about 7.7 m
+     behind a stopped car and the brake request flipped 8 times (hard brake ramp, release, gas 35, re-brake). The radar vLead of
+     a stopped car there had sd 0.42 m/s and dRel ranged 7.36-8.46 m; 7 of the 8 releases were ONE raw frame at vLead >= 0.6
+     (RELEASE_LEAD_V) with v_ego 0, the 8th the raw gap-growth test against the running minimum of a noisy dRel. Each release
+     sent shouldStop 0 and a +0.44 target (gas 35), longcontrol left stopping, and the stopping ramp restarted from -0.003, so
+     the brake never held and the 8 s resume window (which counts stopping frames) never completed. A radar hold is now
+     released only by a low-passed departure: lead speed (tau RELEASE_FILTER_V_S) and range (tau RELEASE_FILTER_D_S) must both
+     show the lead leaving, the range past the hold's own filtered minimum by RELEASE_GROWTH_M. On that log the worst noise
+     reaches 0.48 of the release threshold, a real departure releases about 0.3 s later than the raw rule (7 launches in the
+     12-15 and 12-21 logs). The stop itself moved from 8 m to STOP_GAP_TARGET_M (follow_distance.py): HOLD_D_M and CRAWL_D_M
+     follow it. The hold never ends on distance alone, so there is no entry/exit chatter around HOLD_D_M.
 Both only ever add braking. dRel, vLead and the radar points are untouched (D-041/D-042). Static and log evidence only.
 """
+import math
+
 from openpilot.common.realtime import DT_MDL
 from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
+from openpilot.starpilot.longitudinal.follow_distance import STOP_GAP_TARGET_M
 
-HOLD_D_M = 8.0           # stopped this close behind a stopped radar lead: hold (STOP_DISTANCE 6 m + 2 m of margin)
+HOLD_MARGIN_M = 1.0       # radar noise on a stopped lead: dRel sd 0.18 m, range 1.1 m over 36 s (route 26 206-245 s)
+HOLD_D_M = STOP_GAP_TARGET_M + HOLD_MARGIN_M  # stopped this close behind a stopped radar lead: hold (was 8.0 = the old 6 m + 2 m; it held the car at 7.6-8.3 m)
 RELEASE_LEAD_V = 0.6     # m/s, lead_takeoff.BREAKAWAY_MIN_LEAD_SPEED; the stopped Audi read up to 0.42
 RELEASE_DV = 0.25        # m/s faster than us counts as pulling away (lead_takeoff.departure_floor close case; 0.3 cut
                          # 46 15:48.50, the lead 0.28 faster and accelerating away)
 STANDSTILL_V = 0.3       # drive_helpers.should_stop speed
 CRAWL_V_MAX = 2.0        # m/s
-CRAWL_D_M = 6.0          # long_mpc STOP_DISTANCE: no gas while closing
+CRAWL_D_M = STOP_GAP_TARGET_M  # no gas while closing inside the stop gap (was long_mpc STOP_DISTANCE 6.0)
 CLOSING_DV = 0.2         # m/s slower than us counts as closing (46 15:26.95 cut the gas at 0.03)
 CRAWL_CLOSE_D_M = 4.5    # no gas unless the lead pulls away (46: stopped at 4.17 m was already close for the owner)
 NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
@@ -57,6 +72,10 @@ NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # (vLead 0.29-0.32) opened 0.06 m. Replay only; nothing here is road-validated.
 RELEASE_GROWTH_M = 0.4
 RELEASE_GROWTH_LEAD_V = 0.3
+# A radar hold is released on the LOW-PASSED lead speed and range, never on one raw frame (item 4 above): a stopped car read
+# vLead >= 0.6 for 1-12 frames at a time with v_ego 0, and dRel moved 0.3 m with it. First-order filters, seeded at the hold.
+RELEASE_FILTER_V_S = 0.4
+RELEASE_FILTER_D_S = 0.3
 # Vision-lead hold (Accord only, see 3. above). radard's own vision-lead gate is lead_prob > 0.5, so a held vision lead
 # is exactly one radard still publishes. The radar lead must have been under HOLD_D_M within VISION_CONFIRM_S before a
 # vision hold may start (no phantom holds on a vision-only approach): radar=False came 2.37 s before the hold point in
@@ -137,6 +156,9 @@ class BoschAStopGap:
     self.relaunch_t = None  # seconds since the lead drove off out of a hold; None once RELAUNCH_GUARD_S has passed
     self.depart_id = -1     # radar track that drove off
     self.last_id = -1       # radar track of the previous frame's lead
+    self.vf = 0.0           # low-passed radar vLead / dRel of the lead while a radar hold (or its gap-growth release) is up
+    self.df = 0.0
+    self.base_f = 0.0       # running minimum of df over the hold: what the gap must open past
 
   def reset(self):
     self.hold_d = None
@@ -145,6 +167,7 @@ class BoschAStopGap:
     self.relaunch_t = None
     self.depart_id = -1
     self.last_id = -1
+    self.vf = self.df = self.base_f = 0.0
 
   def consume(self):
     # use up the vision-hold confirmation (VISION_CONFIRM_S): only a fresh stationary radar sighting restores it
@@ -163,6 +186,31 @@ class BoschAStopGap:
   def opened(self, lead, base_d) -> bool:
     return base_d is not None and float(lead.dRel) - base_d >= RELEASE_GROWTH_M and \
       float(lead.vLead) >= RELEASE_GROWTH_LEAD_V
+
+  def track(self, lead):
+    """Radar lead: seed the filters until a hold or release is up, then low-pass them; a new radar track restarts them."""
+    d, v, tid = float(lead.dRel), float(lead.vLead), track_id(lead)
+    if self.hold_d is None and self.released_d is None:
+      self.vf, self.df, self.base_f = v, d, d
+    elif tid >= 0 and self.last_id >= 0 and tid != self.last_id:
+      # a new track's first speeds and ranges are not evidence of a departure: restart the confirmation from here
+      self.df = self.base_f = d
+      if self.hold_d is not None:
+        self.vf = 0.0
+      if self.released_d is not None:
+        self.released_d = d - RELEASE_GROWTH_M
+    else:
+      self.vf += (1.0 - math.exp(-self.dt / RELEASE_FILTER_V_S)) * (v - self.vf)
+      self.df += (1.0 - math.exp(-self.dt / RELEASE_FILTER_D_S)) * (d - self.df)
+      self.base_f = min(self.base_f, self.df)
+
+  def gap_opened(self, base) -> bool:
+    return base is not None and self.df - base >= RELEASE_GROWTH_M and self.vf >= RELEASE_GROWTH_LEAD_V
+
+  def departing(self, v_ego: float) -> bool:
+    """The held lead is really leaving: filtered speed past RELEASE_LEAD_V and RELEASE_DV above ours, filtered gap open."""
+    return (self.vf >= RELEASE_LEAD_V and self.vf - v_ego >= RELEASE_DV and
+            self.df - self.base_f >= RELEASE_GROWTH_M)
 
   @property
   def holding(self) -> bool:
@@ -204,18 +252,21 @@ class BoschAStopGap:
         self.consume()
       else:
         self.rebase(d_rel, vision=False)
-    # departure out of a hold (or out of its gap-growth release): the guard runs from the last frame that shows it
-    if (self.hold_d is not None or self.released_d is not None) and pulling_away(lead, v_ego):
+    self.track(lead)
+    # departure out of a hold (or out of its gap-growth release): the guard runs from the last frame that shows it. A hold
+    # starts the guard only on the filtered departure; one raw noisy vLead frame must not.
+    if (self.hold_d is not None and self.departing(v_ego)) or \
+        (self.released_d is not None and pulling_away(lead, v_ego)):
       self.relaunch_t, self.depart_id = 0.0, track_id(lead)
     self.last_id = track_id(lead)
 
-    if not self.opened(lead, self.released_d):
+    if not self.gap_opened(self.released_d):
       self.released_d = None
     if self.hold_d is not None:
-      if pulling_away(lead, v_ego):
+      if self.departing(v_ego):
         self.drop_lead()
-      elif self.opened(lead, self.hold_d):
-        self.released_d, self.hold_d = self.hold_d, None
+      elif self.gap_opened(self.base_f):
+        self.released_d, self.hold_d = self.base_f, None
       else:
         self.hold_d = min(self.hold_d, d_rel)
     elif (standstill or v_ego < STANDSTILL_V) and d_rel < HOLD_D_M and \
@@ -241,6 +292,8 @@ class BoschAStopGap:
     # baseline from one must not be read against the other. Restart the hold minimum at the new source's range; a
     # gap-growth release stays released while the gap keeps open from here.
     self.hold_vision = vision
+    self.df = self.base_f = d_rel
+    self.vf = 0.0  # restart the radar release filters at the new source's range
     if self.hold_d is not None:
       self.hold_d = d_rel
     if self.released_d is not None:

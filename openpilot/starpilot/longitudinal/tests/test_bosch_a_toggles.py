@@ -328,6 +328,24 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertFalse(hasattr(plannerd, 'read_bosch_a_toggles'))
 
 
+class TestStoppedLeadShiftWiring(unittest.TestCase):
+  """follow_distance.STOPPED_LEAD_SHIFT_M reaches the MPC of both planners on a Bosch-A Honda with the radar, and only there."""
+
+  def test_upstream_planner(self):
+    from openpilot.starpilot.longitudinal.follow_distance import STOPPED_LEAD_SHIFT_M
+    self.assertEqual(upstream(BOSCH_A).mpc.stopped_lead_shift_m, STOPPED_LEAD_SHIFT_M)
+    for cp in (RADAR_OFF, *NOT_BOSCH_A):
+      self.assertIsNone(upstream(cp).mpc.stopped_lead_shift_m, cp)
+
+  def test_starpilot_planner(self):
+    from openpilot.selfdrive.controls.lib import longitudinal_planner
+    from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
+    from openpilot.starpilot.longitudinal.follow_distance import STOPPED_LEAD_SHIFT_M
+    for cp, expected in ((BOSCH_A, STOPPED_LEAD_SHIFT_M), (RADAR_OFF, None), *((cp, None) for cp in NOT_BOSCH_A)):
+      with patch.object(long_mpc, 'AcadosOcpSolverCython', RecordingSolver):
+        self.assertEqual(longitudinal_planner.LongitudinalPlanner(cp).mpc.stopped_lead_shift_m, expected, cp)
+
+
 class TestStarPilotPlanner(unittest.TestCase):
   def build(self, cp):
     from openpilot.selfdrive.controls.lib import longitudinal_planner

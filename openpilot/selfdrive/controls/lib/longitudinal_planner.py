@@ -184,6 +184,9 @@ class LongitudinalPlanner:
     self.cruise_deadband = CruiseDeadband(cruise_deadband_enabled(CP))  # Drive with Load speed band; inert on other cars
     self.bosch_a_release = BoschARelease(CP, dt)  # release coast (no gas off a departing radar lead) + brake release smoothing; bosch_a_release.py
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)  # stop hold + no gas inside the stop gap; bosch_a_stop_gap.py
+    # the MPC settles about 5.6 m behind a stopped lead; Bosch-A Hondas with the radar are shifted to follow_distance.STOP_GAP_TARGET_M
+    from openpilot.starpilot.longitudinal.follow_distance import STOPPED_LEAD_SHIFT_M
+    self.mpc.stopped_lead_shift_m = STOPPED_LEAD_SHIFT_M if self.bosch_a_stop_gap.enabled else None
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
     self.dt = dt

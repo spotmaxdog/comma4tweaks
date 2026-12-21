@@ -1,6 +1,7 @@
 """Static tests for bosch_a_stop_gap (stop hold + no gas inside the stop gap). Not road evidence."""
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from openpilot.starpilot.longitudinal import bosch_a_stop_gap as sg
 
@@ -23,6 +24,12 @@ def step(gap, l1, target, should_stop, v_ego, standstill=False, l2=NONE, reset_s
                   reset_state=reset_state)
 
 
+def depart(gap, d0, v=1.0, target=0.5, n=40, trk=None, v_ego=0.0, standstill=True):
+  """The held lead drives off at v m/s, the gap opening v * DT_MDL a tick. A radar hold now releases on the low-passed lead speed and
+  range (bosch_a_stop_gap RELEASE_FILTER_*), not on one frame, so a release takes tens of ticks, not one. Returns the outputs."""
+  return [step(gap, lead(d0 + v * sg.DT_MDL * (i + 1), v, trk=trk), target, False, v_ego, standstill=standstill) for i in range(n)]
+
+
 class TestStopHold(unittest.TestCase):
   def test_route46_flicker_keeps_the_stop(self):
     # 46 15:37.92: stopped 4.11 m behind the stopped Audi, the model's shouldStop drops for two frames
@@ -37,8 +44,18 @@ class TestStopHold(unittest.TestCase):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(4.5, 0.0), -0.3, True, 0.0, standstill=True)
     self.assertTrue(gap.holding)
-    self.assertEqual(step(gap, lead(4.6, sg.RELEASE_LEAD_V), 0.4, False, 0.0, standstill=True), (0.4, False))
+    outs = depart(gap, 4.5, v=1.0, target=0.4)
+    self.assertEqual(outs[0], (sg.NO_GAS_ACCEL, True))  # one frame of a departing lead does not release
+    self.assertEqual(outs[-1], (0.4, False))
+    self.assertLess(outs.index((0.4, False)) * sg.DT_MDL, 1.0)  # released inside a second
     self.assertFalse(gap.holding)
+
+  def test_one_raw_frame_at_release_speed_does_not_release(self):
+    # route 26 206-245 s: a stopped car read vLead >= 0.6 for 1-12 frames at a time (sd 0.42 m/s); the old raw rule released on each
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(4.5, 0.0), -0.3, True, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(4.8, 0.82), 0.4, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    self.assertTrue(gap.holding)
 
   def test_lost_lead_and_disengage_release(self):
     for kwargs in ({'l1': NONE}, {'l1': lead(4.5, 0.0), 'reset_state': True}, {'l1': lead(4.5, 0.0, radar=False)}):
@@ -75,8 +92,8 @@ class TestCrawlCap(unittest.TestCase):
   def test_outside_the_gap_or_faster_untouched(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     self.assertEqual(step(gap, lead(sg.CRAWL_D_M + 0.1, 0.5), 0.3, False, 1.0), (0.3, False))
-    self.assertEqual(step(gap, lead(5.5, 1.0), 0.3, False, 1.0), (0.3, False))  # matched speed past CRAWL_CLOSE_D_M
-    self.assertEqual(step(gap, lead(5.5, 0.7), 0.3, False, 1.0), (sg.NO_GAS_ACCEL, False))  # closing
+    self.assertEqual(step(gap, lead(4.7, 1.0), 0.3, False, 1.0), (0.3, False))  # matched speed past CRAWL_CLOSE_D_M
+    self.assertEqual(step(gap, lead(sg.CRAWL_D_M - 0.3, 0.7), 0.3, False, 1.0), (sg.NO_GAS_ACCEL, False))  # closing
     self.assertEqual(step(gap, lead(5.0, 2.0), 0.3, False, sg.CRAWL_V_MAX), (0.3, False))
 
   def test_closest_radar_lead_is_used(self):
@@ -98,18 +115,20 @@ class TestGapGrowthRelease(unittest.TestCase):
   def test_gap_opening_releases_before_the_lead_reaches_release_speed_and_stays_released(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     self.assertEqual(step(gap, lead(4.7, 0.0), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
-    # route 7c 16:58.5: the lead creeps off, still under RELEASE_LEAD_V
-    self.assertEqual(step(gap, lead(4.9, 0.35), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
-    self.assertEqual(step(gap, lead(5.15, 0.45), 0.5, False, 0.0, standstill=True), (0.5, False))
+    # route 7c 16:58.5: the lead creeps off at 0.45 m/s, still under RELEASE_LEAD_V; the low-passed gap opens 0.4 m after about 1.5 s
+    outs = depart(gap, 4.7, v=0.45, n=60)
+    self.assertEqual(outs[0], (sg.NO_GAS_ACCEL, True))
+    self.assertEqual(outs[-1], (0.5, False))
+    self.assertLess(outs.index((0.5, False)) * sg.DT_MDL, 2.5)
     self.assertFalse(gap.holding)
     # still standstill and still under RELEASE_LEAD_V: the latch keeps it from re-holding next tick
-    self.assertEqual(step(gap, lead(5.3, 0.5), 0.5, False, 0.0, standstill=True), (0.5, False))
-    self.assertEqual(step(gap, lead(5.6, 0.7), 0.5, False, 0.1, standstill=False), (0.5, False))
+    self.assertEqual(step(gap, lead(5.8, 0.5), 0.5, False, 0.0, standstill=True), (0.5, False))
+    self.assertEqual(step(gap, lead(5.9, 0.7), 0.5, False, 0.1, standstill=False), (0.5, False))
 
   def test_close_release_is_not_capped_by_the_crawl_gap(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(2.98, 0.0), 0.5, False, 0.0, standstill=True)  # route 46 15:46.9 launch, hold_d 2.98
-    self.assertEqual(step(gap, lead(3.42, 0.54), 0.5, False, 0.0, standstill=True), (0.5, False))
+    self.assertEqual(depart(gap, 2.98, v=0.54, n=50)[-1], (0.5, False))
 
   def test_route46_stopped_audi_doppler_does_not_release(self):
     gap = sg.BoschAStopGap(BOSCH_A)
@@ -119,10 +138,13 @@ class TestGapGrowthRelease(unittest.TestCase):
   def test_gap_growth_with_a_too_slow_lead_or_a_closing_gap_holds_again(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(4.0, 0.0), 0.5, False, 0.0, standstill=True)
-    self.assertEqual(step(gap, lead(4.5, 0.2), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
-    self.assertEqual(step(gap, lead(4.5, 0.4), 0.5, False, 0.0, standstill=True), (0.5, False))
-    # the lead stops again inside the opened gap: the latch clears and the stop is held
-    self.assertEqual(step(gap, lead(4.3, 0.0), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    # a gap that opens with the lead under RELEASE_GROWTH_LEAD_V holds
+    for _ in range(40):
+      self.assertEqual(step(gap, lead(4.5, 0.2), 0.5, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    self.assertEqual(depart(gap, 4.5, v=0.4, n=60)[-1], (0.5, False))
+    # the lead stops again inside the opened gap: once its low-passed speed is under RELEASE_GROWTH_LEAD_V the latch clears and the stop is held
+    outs = [step(gap, lead(4.3, 0.0), 0.5, False, 0.0, standstill=True) for _ in range(30)]
+    self.assertEqual(outs[-1], (sg.NO_GAS_ACCEL, True))
     self.assertTrue(gap.holding)
 
 
@@ -228,7 +250,9 @@ class TestVisionHold(unittest.TestCase):
     gap = sg.BoschAStopGap(ACCORD)
     route7_event1(gap)
     self.assertEqual(step(gap, lead(3.1, 0.35), 0.2, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
-    self.assertEqual(step(gap, lead(3.6, 0.4), 0.2, False, 0.0, standstill=True), (0.2, False))  # radar gap growth
+    outs = depart(gap, 3.1, v=0.4, target=0.2, n=60)  # radar gap growth, low-passed
+    self.assertEqual(outs[0], (sg.NO_GAS_ACCEL, True))
+    self.assertEqual(outs[-1], (0.2, False))
 
 
 class TestVisionHoldRelease(unittest.TestCase):
@@ -280,12 +304,12 @@ class TestVisionHoldRelease(unittest.TestCase):
     gap = sg.BoschAStopGap(ACCORD)  # pulling_away release
     step(gap, lead(3.5, 0.0), -0.3, True, 0.0, standstill=True)
     self.assertTrue(gap.holding)
-    self.assertEqual(step(gap, lead(3.6, 0.7), 0.5, False, 0.0, standstill=True), (0.5, False))
+    self.assertEqual(depart(gap, 3.5, v=0.7, n=40)[-1], (0.5, False))
     for i in range(10):
       self.assertEqual(step(gap, vision(3.65 + 0.02 * i, 0.4), 0.5, False, 0.0, standstill=True), (0.5, False))
     gap = sg.BoschAStopGap(ACCORD)  # gap-growth release
     step(gap, lead(3.5, 0.0), -0.3, True, 0.0, standstill=True)
-    self.assertEqual(step(gap, lead(3.95, 0.35), 0.5, False, 0.0, standstill=True), (0.5, False))
+    self.assertEqual(depart(gap, 3.5, v=0.4, n=60)[-1], (0.5, False))
     for i in range(10):
       self.assertEqual(step(gap, vision(3.0 + 0.02 * i, 0.2), 0.5, False, 0.0, standstill=True), (0.5, False))
     self.assertFalse(gap.holding)
@@ -331,9 +355,25 @@ class TestVisionHoldRelease(unittest.TestCase):
                               l2=lead(30.0, 0.0)), (0.2, False))
 
 
+def launch(gap, d0, v=1.0, trk=None, target=0.8):
+  """Drive the held lead off at v m/s until the hold drops; returns the lead's range at that frame."""
+  for i in range(1, 81):
+    d = d0 + v * sg.DT_MDL * i
+    if not step(gap, lead(d, v, trk=trk), target, False, 0.0, standstill=True)[1]:
+      return d
+  raise AssertionError('the hold never released')
+
+
 class TestRelaunchGuard(unittest.TestCase):
   """Route 000000f6--f374eb69f9 29:07-29:11, radarState leadOne at 10 Hz (d, vLead, radar) and vEgo. Radar track 15
-  drives off, the radar drops it (camera lead), then tracks 53 and 2 come up reading slow."""
+  drives off, the radar drops it (camera lead), then tracks 53 and 2 come up reading slow. Recorded when HOLD_D_M was 8.0
+  (the guard does not depend on it; the 7-8 m tracks of the log must still be inside the hold zone), so the class runs at 8.0."""
+
+  def setUp(self):
+    patcher = patch.object(sg, 'HOLD_D_M', 8.0)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
   F6 = [(5.9, 0.0, True, 0.0), (6.0, 0.1, True, 0.0), (6.1, 0.3, True, 0.0), (6.2, 0.4, True, 0.0), (6.4, 0.8, True, 0.0),
         (6.5, 1.0, True, 0.0), (6.7, 1.7, True, 0.0), (6.9, 1.8, True, 0.0), (7.1, 1.9, True, 0.0), (7.5, 1.9, True, 0.0),
         (6.2, 2.3, False, 0.0), (6.7, 2.4, False, 0.0), (6.8, 2.4, False, 0.0), (7.1, 2.6, False, 0.0),
@@ -354,14 +394,16 @@ class TestRelaunchGuard(unittest.TestCase):
     for _ in range(20):
       self.assertEqual(step(gap, lead(5.9, 0.0, trk=15), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
     out = self.run_f6(gap)
-    self.assertEqual(out[:6], [(sg.NO_GAS_ACCEL, True)] * 6)  # held until the gap has opened 0.4 m
-    self.assertEqual(out[8:], [(0.8, False)] * (len(out) - 8))
+    self.assertEqual(out[:6], [(sg.NO_GAS_ACCEL, True)] * 6)  # held until the low-passed gap has opened 0.4 m
+    first = out.index((0.8, False))
+    self.assertLessEqual(first, 12)  # 0.6 s after the departure shows (the raw rule: 0.4 s)
+    self.assertEqual(out[first:], [(0.8, False)] * (len(out) - first))
     self.assertFalse(gap.holding)
 
   def test_guard_runs_out(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
-    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    launch(gap, 5.9)
     frames = int(round(sg.RELAUNCH_GUARD_S / gap.dt))
     for _ in range(frames - 1):
       self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (0.8, False))
@@ -385,13 +427,12 @@ class TestRelaunchGuard(unittest.TestCase):
     # 0000009d 9:15-9:19: track 7 creeps at 0.67-0.74 m/s from 5.7 to 6.9 m and stops again
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(5.3, 0.15, trk=7), 0.8, False, 0.0, standstill=True)
-    self.assertEqual(step(gap, lead(5.7, 0.67, trk=7), 0.8, False, 0.0, standstill=True), (0.8, False))
-    self.assertEqual(step(gap, lead(6.3, 0.62, trk=7), 0.8, False, 0.0, standstill=True), (0.8, False))
+    launch(gap, 5.3, trk=7)
     self.assertEqual(step(gap, lead(6.4, 0.21, trk=7), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
     # a different track in its place is not held inside the guard
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(5.3, 0.15, trk=7), 0.8, False, 0.0, standstill=True)
-    step(gap, lead(5.7, 0.67, trk=7), 0.8, False, 0.0, standstill=True)
+    launch(gap, 5.3, trk=7)
     self.assertEqual(step(gap, lead(6.4, 0.21, trk=8), 0.8, False, 0.0, standstill=True), (0.8, False))
 
   def test_camera_departure_then_the_old_track_back_and_slow_is_held(self):
@@ -403,14 +444,14 @@ class TestRelaunchGuard(unittest.TestCase):
   def test_guard_leaves_the_crawl_cap_and_harder_braking_alone(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
-    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    launch(gap, 5.9)
     self.assertEqual(step(gap, lead(4.0, 0.0), 0.8, False, 0.5), (sg.NO_GAS_ACCEL, False))
     self.assertEqual(step(gap, lead(7.0, 0.0), -1.2, True, 0.0, standstill=True), (-1.2, True))
 
   def test_disengage_clears_the_guard(self):
     gap = sg.BoschAStopGap(BOSCH_A)
     step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
-    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    launch(gap, 5.9)
     step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True, reset_state=True)
     self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
 

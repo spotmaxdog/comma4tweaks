@@ -213,6 +213,8 @@ def gen_long_ocp():
 
 
 class LongitudinalMpc:
+  stopped_lead_shift_m = None  # BOSCH-A HOOK, see update(); the planner sets it on a Bosch-A Honda with the radar
+
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
@@ -329,6 +331,18 @@ class LongitudinalMpc:
     # and then treat that as a stopped car/obstacle at this new distance.
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    # ---- BOSCH-A HOOK (stopped-lead standstill gap; not in upstream 521db4c8) ----
+    # The compiled solver's standstill gap is the baked STOP_DISTANCE (6.0 m); it settles about 5.6 m behind a stopped lead. The
+    # owner wants about 5 m (follow_distance.STOP_GAP_TARGET_M), so the planner sets stopped_lead_shift_m to
+    # follow_distance.STOPPED_LEAD_SHIFT_M and a stopped lead's obstacle is moved that far away, fading out with the lead's speed
+    # (none from 5 m/s up). Set only on a Bosch-A Honda with the radar; None (the default) = stock.
+    shift = self.stopped_lead_shift_m
+    if shift is not None and math.isfinite(shift) and 0.0 < shift <= 2.0:
+      if radarstate.leadOne.present:
+        lead_0_obstacle = lead_0_obstacle + shift * np.clip(1.0 - lead_xv_0[:, 1] / 5.0, 0.0, 1.0)
+      if radarstate.leadTwo.present:
+        lead_1_obstacle = lead_1_obstacle + shift * np.clip(1.0 - lead_xv_1[:, 1] / 5.0, 0.0, 1.0)
+    # ---- end BOSCH-A HOOK ----
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]

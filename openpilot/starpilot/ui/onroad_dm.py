@@ -6,7 +6,9 @@ from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.cereal import log
 from openpilot.starpilot.ui.onroad_customization import PROFILES, placement, widget_size
+from openpilot.starpilot.ui.onroad_dm_score import attention_score, score_color, score_origin, score_text
 from openpilot.starpilot.ui.onroad_state import AlertSize
 from openpilot.starpilot.ui.onroad_widget_style import draw_widget_frame
 from openpilot.starpilot.ui.presentation import Profile
@@ -151,6 +153,18 @@ class DriverMonitorLayer:
       self.renderer.set_rect(rl.Rectangle(0, 0, 128, 128))
       self.renderer.load_icons()
 
+  def _draw_score(self, state, monitor, bounds, ready):
+    """The attentiveness percent under the indicator (always on for now; a Settings toggle needs a new Params key)."""
+    if not ready or not getattr(state.appearance, 'show_attention_score', True):
+      return
+    vision = monitor.activePolicy == log.DriverMonitoringState.MonitoringPolicy.vision
+    score = attention_score(monitor, vision)
+    text, size = score_text(score), (40 if self.profile == Profile.LARGE else 20)
+    x, y = score_origin(bounds, rl.measure_text(text, size), size)
+    r, g, b, a = score_color(score, vision)
+    rl.draw_text(text, int(x) + 2, int(y) + 2, size, rl.Color(0, 0, 0, 170))
+    rl.draw_text(text, int(x), int(y), size, rl.Color(r, g, b, a))
+
   def render(self, state, *, monitor, driver, fresh, onroad, top_icons=False, y_offset=0):
     if self.profile == Profile.COMPACT:
       ready = fresh and valid_observation(monitor, driver)
@@ -170,6 +184,7 @@ class DriverMonitorLayer:
       if visible:
         draw_widget_frame(bounds, state.customization, self.profile, "driver_monitor")
         draw_monitor_art(self.renderer, bounds, self.profile)
+        self._draw_score(state, monitor, bounds, ready)
       return
 
     ready = fresh and valid_observation(monitor, driver)
@@ -188,3 +203,4 @@ class DriverMonitorLayer:
     if visible:
       draw_widget_frame(bounds, state.customization, self.profile, "driver_monitor")
       draw_monitor_art(self.renderer, bounds, self.profile, horizon=state.horizon_layout)
+      self._draw_score(state, monitor, bounds, ready)

@@ -121,7 +121,8 @@ def monitoring_settings_for(params):
     value = params.get("DmSilentMode", return_default=True)
   except Exception:
     value = None
-  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is True)
+  from openpilot.starpilot.monitoring_sensitivity import apply as apply_sensitivity  # fork: one third as sensitive (owner 2026-12-21)
+  return apply_sensitivity(DRIVER_MONITOR_SETTINGS(night_star_timing=value is True))
 
 
 class DriverPose:

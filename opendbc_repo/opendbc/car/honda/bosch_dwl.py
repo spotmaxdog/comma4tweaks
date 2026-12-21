@@ -32,7 +32,7 @@ path unchanged, brake hold included. Within cruise plans, any slowdown deeper th
 dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide, and the driver's pedals
 end the mode.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -72,13 +72,26 @@ HIGHWAY_PROFILES = {
 DEFAULT_PROFILE = "narrow"
 
 
+# Over-speed allowance (owner 2026-12-21): a brake request for over-speed comes only past this fraction over the set speed (+10 %
+# on the fast side). The band top is raised to it, less the brake margin, wherever that is above the profile's own top, so a
+# car coasting down a grade drifts over the set speed at zero torque and the brake is asked for only past the allowance. It
+# never tightens a band: at low set speeds the profile's own top (0.6 m/s city, 3 / 4 mph highway) is already the larger.
+OVERSPEED_BRAKE_FRACTION = 0.10
+
+
+def _with_allowance(band: Band, v_set: float) -> Band:
+  above = max(band.above, OVERSPEED_BRAKE_FRACTION * v_set - band.overspeed_margin)
+  return band if above == band.above else replace(band, above=above)
+
+
 def band_for(v_set: float, profile: str | None = DEFAULT_PROFILE) -> Band:
   """The speed band for this set speed. profile None, or "city", keeps the city band at every speed."""
   hw = HIGHWAY_PROFILES.get(profile or "")
   if hw is None or v_set < HIGHWAY_SET_MIN:
-    return CITY_BAND
+    return _with_allowance(CITY_BAND, v_set)
   below = max(HIGHWAY_MIN_BELOW, min(hw.below, v_set - HIGHWAY_FLOOR))
-  return Band(below=below, above=hw.above, overspeed_margin=hw.overspeed_margin, glide_above=hw.glide_above, highway=True)
+  return _with_allowance(Band(below=below, above=hw.above, overspeed_margin=hw.overspeed_margin, glide_above=hw.glide_above,
+                              highway=True), v_set)
 
 
 # The planner's cruise ask under the dead zone (starpilot/longitudinal/cruise_deadband.py imports these): 0 inside the

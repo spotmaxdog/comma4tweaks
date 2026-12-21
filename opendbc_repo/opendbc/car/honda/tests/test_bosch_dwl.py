@@ -29,10 +29,15 @@ def _run(dwl, n, plan_accel, v, v_set, hill=0.0, raw_accel=None, rpm=None):
 
 
 def test_band_selection():
-  assert band_for(45 * MPH) == CITY_BAND
-  assert band_for(60 * MPH, "city") == CITY_BAND
+  # the city band top is raised to the +10 % over-speed allowance where that is above its own 0.6 m/s (45 mph: 2.0 - 1.0 m/s)
+  city = band_for(45 * MPH)
+  assert not city.highway and city.below == CITY_BAND.below and city.overspeed_margin == CITY_BAND.overspeed_margin
+  assert abs(city.above - (0.10 * 45 * MPH - CITY_BAND.overspeed_margin)) < 1e-9 and city.above > CITY_BAND.above
+  city60 = band_for(60 * MPH, "city")
+  assert not city60.highway and city60.below == CITY_BAND.below and city60.above >= CITY_BAND.above
   narrow = band_for(70 * MPH, "narrow")
-  assert narrow.highway and abs(narrow.below - 5 * MPH) < 1e-6 and abs(narrow.above - 3 * MPH) < 1e-6
+  assert narrow.highway and abs(narrow.below - 5 * MPH) < 1e-6
+  assert abs(narrow.above - (0.10 * 70 * MPH - narrow.overspeed_margin)) < 1e-9 and narrow.above > 3 * MPH
   # the floor is clamped to 55 mph (wide at a 60 set: 5 mph, not 7)
   assert abs((60 * MPH - band_for(60 * MPH, "wide").below) - 55 * MPH) < 1e-6
   # just over 55 mph set, at least 1 mph of band remains
@@ -41,7 +46,9 @@ def test_band_selection():
   assert band_for(88.0 * KPH, "narrow").highway
   assert not band_for(53.0 * MPH, "narrow").highway
   # an unknown profile name keeps the city band (the flag reader maps unknown names to "narrow" before this)
-  assert band_for(60 * MPH, "bogus") == CITY_BAND
+  assert band_for(60 * MPH, "bogus").above == band_for(60 * MPH, "city").above and not band_for(60 * MPH, "bogus").highway
+  # the allowance never tightens a band: at a low set speed the profile's own top is the larger and stays
+  assert band_for(10 * MPH) == CITY_BAND
 
 
 def test_city_modes():
@@ -140,7 +147,7 @@ def test_overspeed_hold_never_pushes():
   # after a pass at 79 mph with a 70 set: the hold must glide at zero torque while the ask is gentler than the brake,
   # never drive (it held 73 mph at gas ~255 for 40 s before this)
   v_set = 70 * MPH
-  over = v_set + 4.0 * MPH  # past the band top (3 mph) + margin (0.3 m/s); the dead zone asks -0.22 here
+  over = v_set + band_for(v_set, "narrow").above + 0.45  # past the band top + margin (0.3 m/s); the dead zone asks -0.22 here
   for plan in (-0.22, -0.05):
     d = DriveWithLoad(DT)
     assert _run(d, 5, plan, over, v_set) == (0.0, False) and d.mode == MODE_GLIDE and d.braking and not d.fast_glide
@@ -162,12 +169,33 @@ def test_steep_descent_holds_at_band_top():
   # 5 % descent at a 70 set: the planner's ask is 0 at the band top, so the force is -0.49 + 0.29 = -0.20. The hold
   # must not exit into a glide that speeds back over the band (it cycled brake/glide every ~4 s before)
   v_set = 70 * MPH
+  top = band_for(v_set, "narrow").above
   d = DriveWithLoad(DT)
-  _run(d, 5, -0.3, v_set + 4 * MPH, v_set, hill=-0.49)
+  _run(d, 5, -0.3, v_set + top + 0.45, v_set, hill=-0.49)
   assert d.braking
-  assert _run(d, 50, 0.0, v_set + 2.9 * MPH, v_set, hill=-0.49)[1] and d.braking   # back under the top: still holding
-  _run(d, 5, 0.0, v_set + 2.9 * MPH, v_set, hill=-0.1)                              # the grade eases: the hold ends
+  assert _run(d, 50, 0.0, v_set + top - 0.1, v_set, hill=-0.49)[1] and d.braking    # back under the top: still holding
+  _run(d, 5, 0.0, v_set + top - 0.1, v_set, hill=-0.1)                              # the grade eases: the hold ends
   assert not d.braking
+
+
+def test_overspeed_brake_is_requested_only_past_ten_percent_over_the_set_speed():
+  # owner 2026-12-21: allow up to +10 % on the fast side before a braking command. A coasting car on a descent drifts at zero
+  # torque; the first brake request comes past 1.10 x the set speed (the band top plus the 0.3 m/s margin), not before.
+  for v_set in (60 * MPH, 70 * MPH, 75 * MPH):
+    d = DriveWithLoad(DT)
+    just_under = v_set * 1.10 - 0.05
+    out = _run(d, 20, -0.05, just_under, v_set)
+    assert out == (0.0, False) and not d.braking and d.mode == MODE_GLIDE, v_set      # coasting, no brake request
+    d = DriveWithLoad(DT)
+    out = _run(d, 20, -0.05, v_set * 1.10 + 0.05, v_set)
+    assert d.braking, v_set                                                           # past 10 %: the hold brakes
+  # a real slowdown (a lead, a curve) is not held back by the allowance: it brakes from the brake's own threshold
+  d = DriveWithLoad(DT)
+  assert _run(d, 5, -1.5, 70 * MPH, 70 * MPH)[1] is True
+  # the brake margin makes the threshold exactly the 10 %, whatever the profile's own top is
+  for profile in ("narrow", "wide"):
+    b = band_for(70 * MPH, profile)
+    assert abs((b.above + b.overspeed_margin) - 0.10 * 70 * MPH) < 1e-9, profile
 
 
 def test_dwl_fraction_by_speed():

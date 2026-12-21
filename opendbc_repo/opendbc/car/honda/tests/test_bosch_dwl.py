@@ -155,11 +155,13 @@ def test_overspeed_hold_never_pushes():
   d = DriveWithLoad(DT)
   assert _run(d, 5, -0.45, over, v_set) == (0.0, False) and d.fast_glide
   # on a descent the hold brakes (regen) and stays braking until the car would slow by itself (force over +0.03)
+  def grade(force, plan):  # the hill term that makes the net force `force` at this speed (wind changes with the band top)
+    return force - plan - wind(over)
   d = DriveWithLoad(DT)
-  assert _run(d, 5, -0.22, over, v_set, hill=-0.29)[1] and d.mode == MODE_PASS     # force -0.21: brakes
-  assert _run(d, 5, -0.12, over, v_set, hill=-0.29)[1]                              # force -0.11: still braking
-  assert _run(d, 5, 0.0, over, v_set, hill=-0.29)[1]                                # force +0.01: still braking
-  assert _run(d, 5, 0.0, over, v_set, hill=-0.25) == (0.0, False)                   # force +0.05: zero-torque glide
+  assert _run(d, 5, -0.22, over, v_set, hill=grade(-0.21, -0.22))[1] and d.mode == MODE_PASS   # force -0.21: brakes
+  assert _run(d, 5, -0.12, over, v_set, hill=grade(-0.11, -0.12))[1]                           # force -0.11: still braking
+  assert _run(d, 5, 0.0, over, v_set, hill=grade(0.01, 0.0))[1]                                # force +0.01: still braking
+  assert _run(d, 5, 0.0, over, v_set, hill=grade(0.05, 0.0)) == (0.0, False)                  # force +0.05: zero-torque glide
   # a lead's ask passes untouched
   d = DriveWithLoad(DT)
   assert _run(d, 5, -1.5, over, v_set) == (-1.5 + wind(over), True) and d.mode == MODE_PASS

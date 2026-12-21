@@ -60,3 +60,19 @@ def test_defaults_and_validation():
       _state(accel_command=bad)
     with pytest.raises(ValueError):
       _state(accel_output=bad)
+
+
+def test_accel_bar_stays_available_across_an_android_auto_frame_gap():
+  """The AA frame samples carControl late (older than the strict 20 ms control window, inside the 200 ms display window).
+  The bar must stay available: gating on the strict window made it vanish and fade back in (flicker)."""
+  from types import SimpleNamespace as NS
+  from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter
+  from openpilot.starpilot.ui.shell import ShellMode
+  from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ui_fake
+  ui = ui_fake()
+  for age_ms, want in ((5, True), (60, True), (150, True), (400, False)):
+    ui.sm.put('carControl', NS(latActive=True, longActive=True, actuators=NS(accel=0.4, torque=0.3), hudControl=NS(lanesVisible=True)),
+              age_ns=age_ms * 1_000_000)
+    state = RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad
+    assert state.accel_source_available is want, age_ms
+    assert (state.accel_command is not None) is want, age_ms

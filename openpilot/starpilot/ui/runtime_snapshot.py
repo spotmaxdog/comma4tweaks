@@ -1015,7 +1015,9 @@ class RuntimeSnapshotAdapter:
       getattr(display_plan, 'modelMonoTime', None) <= display_force_stop.sourcePlanMonoTime ==
       sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan'])
     accel_command = accel_value(getattr(getattr(display_control, 'actuators', None), 'accel', None))
-    accel_ok = accel_source_ok(accel_command, control is not None, display_long_active)
+    # The command value and long_active come from display_control (200 ms frame gap allowed), so the freshness gate must too:
+    # the strict 20 ms `control` lapses within one drawn Android Auto frame and made the bar vanish and fade back in (flicker).
+    accel_ok = accel_source_ok(accel_command, display_control is not None, display_long_active)
     car_output = display_message(sm, 'carOutput', now_ns, after_frame=after) if started else None
     output_actuators = getattr(car_output, 'actuatorsOutput', None)
     accel_output = accel_value(getattr(output_actuators, 'accel', None))

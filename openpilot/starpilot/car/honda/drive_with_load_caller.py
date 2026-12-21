@@ -28,8 +28,9 @@ def subscribe(CP, subscribed_services: list[str]) -> bool:
 def plan_source(sm, now_ns: int | None = None) -> str | None:
   """The planner's current plan source ('cruise', 'lead0', 'e2e', ...), or None when it cannot be trusted. A plan
   labelled cruise counts only with no lead at all and no stop: the planner tags its force-stop / stop-line candidate as
-  cruise, and lead shapers (inside_gap_cap, far follow, the Bosch-A step/release/stop-gap) lower the target after the
-  source was picked, so a cruise label with a lead present can be a lead-shaped slowdown."""
+  cruise ("cruise_stop": stock path), and lead shapers (inside_gap_cap, far follow, the Bosch-A step/release/stop-gap) lower the
+  target after the source was picked, so a cruise label with a lead present can be a lead-shaped slowdown ("cruise_shaped": the
+  lead-following coast band, not Drive with Load's cruise band)."""
   try:
     # optional input: never part of card's alive/valid/frequency checks (card's SubMaster can be rebuilt without them)
     for ignored in (sm.ignore_alive, sm.ignore_valid, sm.ignore_average_freq):
@@ -43,8 +44,10 @@ def plan_source(sm, now_ns: int | None = None) -> str | None:
       return None
     plan = sm[SERVICE]
     source = str(plan.longitudinalPlanSource)
-    if source == "cruise" and (plan.hasLead or plan.shouldStop):
-      return "cruise_shaped"
+    if source == "cruise" and plan.shouldStop:
+      return "cruise_stop"    # stop candidate tagged cruise: stock path (never the lead band, never Drive with Load)
+    if source == "cruise" and plan.hasLead:
+      return "cruise_shaped"  # lead-shaped cruise plan: the lead-following coast band (bosch_longitudinal.LEAD_FOLLOW_SOURCES)
     return source
   except (KeyError, AttributeError, TypeError):
     return None

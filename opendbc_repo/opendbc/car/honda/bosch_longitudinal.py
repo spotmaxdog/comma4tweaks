@@ -73,7 +73,10 @@ BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
 BOSCH_A_LAUNCH_FREEZE_S = 1.0        # s; the launch window ends this long after vEgo first exceeds BOSCH_A_LAUNCH_MOVE_V
 BOSCH_A_LAUNCH_MOVE_V = 0.3          # m/s; the car counts as moving once vEgo first exceeds this
 BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while the window is open
-LEAD_FOLLOW_SOURCES = frozenset({"lead0", "lead1"})  # plan sources the lead-following coast band (bosch_dwl.update_lead_follow) handles
+# plan sources the lead-following coast band (bosch_dwl.update_lead_follow) handles: a lead plan, and a cruise plan with a lead
+# present ("cruise_shaped", drive_with_load_caller.plan_source: the lead shapers lower the target after the source was picked, so
+# it is a lead-following plan in all but its label). A cruise plan that should stop is "cruise_stop" and stays stock.
+LEAD_FOLLOW_SOURCES = frozenset({"lead0", "lead1", "cruise_shaped"})
 CRUISE_SOURCE_DWELL_S = 0.5          # s of cruise plan source before Drive with Load reshapes the plan
 # Accord hybrid creep feedforward (Bosch-A harness Accord with the HYBRID flag only). Incident route 7 (stop behind a
 # stopped car at a light, crawl at 0.42-0.47 m/s to ~3 ft until the driver braked): with BRAKE_REQUEST=1, no pedals,

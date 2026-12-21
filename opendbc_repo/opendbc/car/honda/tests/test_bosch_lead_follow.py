@@ -98,3 +98,23 @@ def test_gas_comes_back_above_the_load_threshold():
   run(lon, [0.0] * 150)
   out = run(lon, [0.4] * 100)
   assert lon.dwl_mode == MODE_LOAD and out[-1][1] > GLIDE_GAS
+
+
+def test_a_cruise_plan_with_a_lead_present_uses_the_lead_band():
+  # drive_with_load_caller tags a cruise plan with a lead "cruise_shaped" (the lead shapers lowered it after the source was
+  # picked): it is a lead-following plan, so it coasts at the glide gas and brakes like a lead0 plan
+  lon = accord(source="cruise_shaped")
+  accel, gas, force, braking = run(lon, [0.0] * 150)[-1]
+  assert lon.dwl_mode == MODE_GLIDE and lon.lead_follow_active and not braking and gas == GLIDE_GAS
+  lon = accord(source="cruise_shaped")
+  assert run(lon, [-0.5] * 30)[-1][3] is True
+  lon = accord(source="cruise_shaped")
+  assert run(lon, [0.4] * 30)[-1][1] > GLIDE_GAS and lon.dwl_mode == MODE_LOAD
+
+
+def test_a_cruise_plan_that_should_stop_stays_stock():
+  # "cruise_stop": the stop candidate the planner tags cruise. Never the lead band (its glide and first-touch ramp), never DWL
+  for source in ("cruise_stop", "cruise", "e2e", None):
+    lon = accord(source=source)
+    run(lon, [-0.1] * 20)
+    assert not lon.lead_follow_active and lon.dwl_mode == MODE_PASS

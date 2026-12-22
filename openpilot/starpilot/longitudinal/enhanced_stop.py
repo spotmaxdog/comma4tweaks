@@ -333,7 +333,7 @@ class EnhancedStop:
     permitted = spatial_permitted and not lead
     # the model's own plan: unknown (None / not finite) never counts against a stop
     slowest = frame.model_min_speed_mps
-    model_keeps_going = bool(tune.model_stop_speed_mps is not None and available and slowest is not None and
+    model_keeps_going = bool(tune.model_stop_speed_mps is not None and available and not frame.standstill and slowest is not None and
                              math.isfinite(slowest) and slowest > tune.model_stop_speed_mps and not frame.model_should_stop)
     model_path = frame.light and model_active and permitted and not curved and not model_keeps_going
     plausible = sign_estimate is None or speed * speed <= 2 * SIGN_LONG_PATH_MAX_DECEL * max(sign_estimate, 1.0)
@@ -504,7 +504,7 @@ class EnhancedStop:
       self.sign_approach_decel = None
       self._clear_standstill()
       self.distance = self.distance_cap = horizon if available else 0.0
-      if frame.light and permitted and not curved and not overridden:
+      if frame.light and permitted and not curved and not overridden and not model_keeps_going:
         approach = horizon
         effective = approach + offset + tune.distance_bias_m
         if effective > tune.handoff_m:

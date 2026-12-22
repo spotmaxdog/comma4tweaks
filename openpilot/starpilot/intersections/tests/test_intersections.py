@@ -109,7 +109,8 @@ def reader(path):
     raise ValueError('damaged')
   for s in samples:
     yield Msg('carState', s['t'], NS(vEgo=s['v'], steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False,
-                                     brakePressed=s['brake'], gasPressed=False, steeringPressed=False))
+                                     brakePressed=s['brake'], gasPressed=False, steeringPressed=False,
+                                     gearShifter='drive'))
   for t, lat, lon, h, acc in fixes:
     yield Msg('gpsLocationExternal', t, NS(hasFix=True, latitude=lat, longitude=lon, bearingDeg=h, horizontalAccuracy=acc,
                                            unixTimestampMillis=1_700_000_000_000))
@@ -133,4 +134,61 @@ def test_one_pass_writes_each_finished_route_once(tmp_path):
   assert good['events'][0]['kind'] == 'slow' and good['start_unix'] > 1.6e9
   assert 'damaged' in json.load(gzip.open(out / '00000003--ffffffffff.json.gz', 'rt'))['error']
   assert not (out / '00000002--bbbbbbbbbb.json.gz').exists()
-  assert harvest.harvest(str(logs), str(out), reader) == 0
+  # the failed route is tried again, a limited number of times; the good one is left alone
+  assert [harvest.harvest(str(logs), str(out), reader) for _ in range(3)] == [1, 1, 0]
+
+
+def test_every_sign_detection_is_kept_with_where_it_was_seen():
+  record = analyse(*drive(STOP), detections=[(12.0, 0.62, 1006, 443, 1045, 485)])
+  d = dict(zip(['t', 'conf', 'x1', 'y1', 'x2', 'y2', 'lat', 'lon', 'hdg', 'v'], record['detections'][0], strict=True))
+  assert d['conf'] == 0.62 and d['y2'] == 485 and d['lat'] is not None and d['v'] > 5
+
+
+def test_a_sign_is_not_credited_to_the_next_stop():
+  samples, fixes = drive([(20, 15, 90, 0), (10, 0, 90, 0), (8, 8, 90, 0), (8, 0, 90, 0)])
+  for s in samples:
+    s['sign'] = 0.8 if 24 < s['t'] < 27 else 0.0      # seen only on the way into the first stop
+  first, second = analyse(samples, fixes)['events']
+  assert first['sign_conf'] == 0.8 and second['sign_conf'] == 0.0
+
+
+def test_a_queue_is_placed_at_its_last_stop_and_lists_the_others():
+  legs = [(20, 15, 0, 0), (10, 0, 0, 0), (3, 4, 0, 0), (3, 4, 0, 0), (3, 0, 0, 0), (3, 0, 0, 0)]
+  e = analyse(*drive(legs))['events'][0]
+  assert len(e['stops']) == 2 and e['stops'][-1][0] == 0.0 and e['stops'][0][0] < -10
+
+
+def test_a_missing_segment_or_reversing_does_not_join_two_places():
+  samples, fixes = drive(STOP)
+  cut = [dict(s, t=s['t'] + (60 if s['t'] > 25 else 0)) for s in samples]
+  assert analyse(cut, fixes)['events'] == []          # the approach is split: never at road speed within the second part
+  backing = [dict(s, reverse=True) for s in samples]
+  assert analyse(backing, fixes) == {'events': [], 'track': [], 'detections': []}
+
+
+def test_a_long_wait_does_not_decide_who_made_the_approach():
+  samples, fixes = drive([(20, 15, 0, 0), (10, 0, 0, 0), (60, 0, 0, 0)])
+  for s in samples:
+    s['long_active'] = s['v'] == 0.0
+  assert analyse(samples, fixes)['events'][0]['long_active'] is False
+
+
+def test_the_newest_route_is_waited_for_while_the_logger_closes_it(tmp_path):
+  logs, out = tmp_path / 'logs', tmp_path / 'out'
+  make(logs, '00000001--aaaaaaaaaa--0', lock=True)
+  lock = logs / '00000001--aaaaaaaaaa--0' / 'rlog.lock'
+  assert harvest.harvest(str(logs), str(out), reader, sleep=lambda _: lock.unlink(missing_ok=True)) == 1
+
+
+def test_one_unreadable_segment_keeps_the_rest_of_the_route(tmp_path):
+  logs, out = tmp_path / 'logs', tmp_path / 'out'
+  make(logs, '00000001--aaaaaaaaaa--0')
+  make(logs, '00000001--aaaaaaaaaa--1')
+
+  def flaky(path):
+    if path.endswith('--1/qlog.zst'):
+      raise ValueError('truncated')
+    return reader(path)
+  harvest.harvest(str(logs), str(out), flaky)
+  record = json.load(gzip.open(out / '00000001--aaaaaaaaaa.json.gz', 'rt'))
+  assert record['events'] and record['bad_segments'][0][0].endswith('--1') and 'error' not in record

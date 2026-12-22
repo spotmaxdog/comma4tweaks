@@ -43,18 +43,18 @@ class ModelPlanTests(unittest.TestCase):
   def test_it_lets_go_only_after_a_full_second_without_a_planned_stop(self):
     owner = EnhancedStop()
     self.assertTrue(run(owner, range(20), model_min_speed_mps=2.).forcing)
-    self.assertTrue(run(owner, range(20, 39), model_min_speed_mps=8.).forcing)    # 0.95 s: still held
-    plan = run(owner, range(39, 42), model_min_speed_mps=8.)
+    self.assertTrue(run(owner, range(20, 39), model_min_speed_mps=8., horizon_m=110.).forcing)    # 0.95 s: still held
+    plan = run(owner, range(39, 42), model_min_speed_mps=8., horizon_m=110.)
     self.assertFalse(plan.forcing)
     self.assertIsNone(plan.speed_ceiling_mps)
-    self.assertFalse(run(owner, range(42, 80), model_min_speed_mps=8.).forcing)    # and it does not come straight back
+    self.assertFalse(run(owner, range(42, 80), model_min_speed_mps=8., horizon_m=110.).forcing)    # and it does not come straight back
     self.assertTrue(run(owner, range(80, 100), model_min_speed_mps=2.).forcing)    # until the model plans a stop again
 
   def test_a_flicker_does_not_let_go(self):
     owner = EnhancedStop()
     run(owner, range(20), model_min_speed_mps=2.)
     for tick in range(20, 120):
-      plan = owner.step(frame(tick, model_min_speed_mps=2. if tick % 15 == 0 else 8.), ACCORD)
+      plan = owner.step(frame(tick, model_min_speed_mps=2. if tick % 15 == 0 else 8., horizon_m=80. if tick % 15 == 0 else 140.), ACCORD)
       self.assertTrue(plan.forcing, tick)
 
   def test_a_stop_sign_is_never_let_go_or_blocked(self):
@@ -94,7 +94,7 @@ class ModelPlanTests(unittest.TestCase):
   def test_braking_resumes_at_once_when_the_model_changes_back(self):
     owner = EnhancedStop()
     run(owner, range(20), model_min_speed_mps=2.)
-    self.assertFalse(run(owner, range(20, 45), model_min_speed_mps=8.).forcing)
+    self.assertFalse(run(owner, range(20, 45), model_min_speed_mps=8., horizon_m=110.).forcing)
     self.assertTrue(owner.step(frame(45, model_min_speed_mps=2.), ACCORD).forcing)
 
 

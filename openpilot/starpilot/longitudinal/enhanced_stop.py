@@ -146,6 +146,7 @@ class EnhancedStop:
     self.no_stop_since_ns = 0
     self.released_ns = 0
     self.sign_seen = False
+    self.commit_line_m = None  # where the committed stop was first placed; `distance` re-anchors to the model path
     self.override_until_ns = 0
     self.resume_until_ns = 0
     self.entry_speed = None
@@ -426,7 +427,8 @@ class EnhancedStop:
       self.light_clear_ns = 0
     # Let go of a committed light stop the model has dropped. Never a sign stop, a queue at a sign, or a car already stopped.
     if (self.forcing and self.from_light and model_keeps_going and not held and not self.sign_confirmed and
-        slowest > tune.model_release_speed_mps and horizon > self.distance + tune.model_release_margin_m):
+        slowest > tune.model_release_speed_mps and
+        self.commit_line_m is not None and horizon > self.commit_line_m + tune.model_release_margin_m):
       self.no_stop_since_ns = self.no_stop_since_ns or now
       if now - self.no_stop_since_ns >= tune.model_stop_release_s * 1e9:
         self.forcing = self.from_light = force = False
@@ -527,6 +529,12 @@ class EnhancedStop:
           ceiling = self._ceiling(speed, effective - tune.handoff_m, MODEL_APPROACH_DECEL)
       if ceiling is None:
         self.approach_decel = None
+    if not self.forcing:
+      self.commit_line_m = None
+    elif self.commit_line_m is None:
+      self.commit_line_m = self.distance
+    else:
+      self.commit_line_m = max(0.0, self.commit_line_m - speed * dt)
     self.previously_enabled = frame.enabled
     self.stop_requested = bool(self.forcing and (self.stop_requested or native_stop))
     if self.forcing and not self.episode_ns:

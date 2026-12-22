@@ -160,7 +160,7 @@ def test_a_queue_is_placed_at_its_last_stop_and_lists_the_others():
 
 def test_a_missing_segment_or_reversing_does_not_join_two_places():
   samples, fixes = drive(STOP)
-  cut = [dict(s, t=s['t'] + (60 if s['t'] > 25 else 0)) for s in samples]
+  cut = [dict(s, t=s['t'] + (60 if s['t'] > 28 else 0)) for s in samples]   # split at 3 m/s, under road speed
   assert analyse(cut, fixes)['events'] == []          # the approach is split: never at road speed within the second part
   backing = [dict(s, reverse=True) for s in samples]
   assert analyse(backing, fixes) == {'events': [], 'track': [], 'detections': []}

@@ -251,6 +251,8 @@ procs = [
     restart_on_exit=True,
   ),
   PythonProcess("replay_owner", "openpilot.starpilot.replay.owner", only_offroad, enabled=platform.system() == "Linux", restart_on_exit=True),
+  # fork: one parked pass that logs intersection approaches from the drive's qlogs, then exits (starpilot/intersections)
+  PythonProcess("intersection_log", "openpilot.starpilot.intersections.harvest", only_offroad, enabled=platform.system() == "Linux"),
   PythonProcess(
     "galaxy_hotspot",
     "openpilot.starpilot.galaxy.hotspot_daemon",

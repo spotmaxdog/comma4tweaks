@@ -401,7 +401,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                  state.customization["layouts"]["compact"]["max_speed"]["enabled"])
     self._driver_monitor_layer.render(state, monitor=monitor, driver=driver,
                                       fresh=monitor is not None and driver is not None,
-                                      onroad=ui_state.is_onroad(), top_icons=top_icons)
+                                      onroad=ui_state.is_onroad(), top_icons=top_icons, fonts=self.view.onroad.fonts)
 
   def _favorite_actions(self):
     return self._resolve_favorite_actions()

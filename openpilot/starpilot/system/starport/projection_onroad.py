@@ -313,7 +313,7 @@ class ProjectionOnroad:
       self._monitor_pair_ns = None
     self.monitor.render(state, monitor=monitor, driver=driver,
                         fresh=monitor is not None and driver is not None,
-                        onroad=ui.is_onroad(), y_offset=self.height - 1080)
+                        onroad=ui.is_onroad(), y_offset=self.height - 1080, fonts=self.fonts)
 
   def _ensure_map(self):
     """Build the map overlay the first time a layout turns it on; it stays for the connection."""

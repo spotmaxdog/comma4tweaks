@@ -681,9 +681,7 @@ class ReplayOwner:
         env.pop(key, None)
       env.update(OPENPILOT_PREFIX=prefix, PARAMS_ROOT=str(directory / 'params'), COMMA_CACHE=str(directory / 'cache'),
                  SP_REPLAY_CONTEXT='1', SP_REPLAY_CLOCK_PATH=str(ipc / 'display-clock'), STARPILOT_PROJECTION_READ_ONLY='1',
-                 STARPILOT_GALAXY_DISABLE='1', STARPILOT_CLOUD_DISABLED='1',
-                 # The NV12 pass needs GPU shaders; the comma4 panel would otherwise pick software raylib.
-                 STARPILOT_ACCELERATED_RAYLIB='1', BIG='1' if self.profile == 'large' else '0',
+                 STARPILOT_GALAXY_DISABLE='1', STARPILOT_CLOUD_DISABLED='1', BIG='1' if self.profile == 'large' else '0',
                  DISABLE_COLOR_CORRECTION='1', **{FORCE_ENV: '1'})
       command = [sys.executable, '-m', 'openpilot.starpilot.replay.render', '--session-dir', str(directory),
                  '--route-id', route_id, '--data-dir', str(self.catalog.root), '--target', target, '--profile', self.profile]

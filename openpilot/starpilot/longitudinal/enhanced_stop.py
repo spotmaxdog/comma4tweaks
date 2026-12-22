@@ -55,6 +55,10 @@ class StopTune:
   # None: not checked. model_stop_release_s: how long the plan must stay above it before a committed light stop is let go.
   model_stop_speed_mps: float | None = None
   model_stop_release_s: float = 1.0
+  # Letting go asks for more than starting does: a clearly faster plan, on a path reaching well past the committed stop.
+  model_release_speed_mps: float = 6.5
+  model_release_margin_m: float = 15.0
+  model_recommit_s: float = 5.0
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
@@ -140,6 +144,8 @@ class EnhancedStop:
     self.from_light = False
     self.light_clear_ns = 0
     self.no_stop_since_ns = 0
+    self.released_ns = 0
+    self.sign_seen = False
     self.override_until_ns = 0
     self.resume_until_ns = 0
     self.entry_speed = None
@@ -332,8 +338,14 @@ class EnhancedStop:
       self.braking_samples = ()
     permitted = spatial_permitted and not lead
     # the model's own plan: unknown (None / not finite) never counts against a stop
+    # Any sign evidence switches the check off (start, approach and release), and is remembered for the whole episode.
+    if frame.sign or sign_estimate is not None or self.queue_line is not None:
+      self.sign_seen = True
+    elif not self.forcing and self.timer == 0:
+      self.sign_seen = False
     slowest = frame.model_min_speed_mps
-    model_keeps_going = bool(tune.model_stop_speed_mps is not None and available and not frame.standstill and slowest is not None and
+    model_keeps_going = bool(tune.model_stop_speed_mps is not None and available and not frame.standstill and not self.sign_seen and
+                             slowest is not None and
                              math.isfinite(slowest) and slowest > tune.model_stop_speed_mps and not frame.model_should_stop)
     model_path = frame.light and model_active and permitted and not curved and not model_keeps_going
     plausible = sign_estimate is None or speed * speed <= 2 * SIGN_LONG_PATH_MAX_DECEL * max(sign_estimate, 1.0)
@@ -395,6 +407,9 @@ class EnhancedStop:
       self.timer = 0
     else:
       self.timer = max(0, self.timer - DT_MDL * .25)
+    if model_path and self.released_ns and now - self.released_ns <= tune.model_recommit_s * 1e9:
+      self.timer = max(self.timer, STOP_COMMIT_TIME_S)  # the model changed back: brake again at once
+      self.released_ns = 0
     force = self.timer >= STOP_COMMIT_TIME_S or self.forcing and not frame.standstill or held
     light_cleared = (not held and self.forcing and self.from_light and not frame.standstill and not self.sign_confirmed and
                      available and not frame.light and not frame.sign and go_scene)
@@ -410,13 +425,14 @@ class EnhancedStop:
     else:
       self.light_clear_ns = 0
     # Let go of a committed light stop the model has dropped. Never a sign stop, a queue at a sign, or a car already stopped.
-    if (self.forcing and self.from_light and model_keeps_going and not held and not frame.standstill and
-        not self.sign_confirmed and sign_estimate is None and self.queue_line is None):
+    if (self.forcing and self.from_light and model_keeps_going and not held and not self.sign_confirmed and
+        slowest > tune.model_release_speed_mps and horizon > self.distance + tune.model_release_margin_m):
       self.no_stop_since_ns = self.no_stop_since_ns or now
       if now - self.no_stop_since_ns >= tune.model_stop_release_s * 1e9:
         self.forcing = self.from_light = force = False
         self.timer = 0
         self.no_stop_since_ns = 0
+        self.released_ns = now
     else:
       self.no_stop_since_ns = 0
     if self.forcing and frame.standstill and not force:

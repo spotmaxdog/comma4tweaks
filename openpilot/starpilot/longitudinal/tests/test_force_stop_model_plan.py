@@ -77,5 +77,26 @@ class ModelPlanTests(unittest.TestCase):
     self.assertTrue(run(owner, range(24, 50), speed_mps=0., standstill=True, model_min_speed_mps=8., horizon_m=20.).should_stop)
 
 
+  def test_a_sign_with_a_long_path_and_a_rolling_plan_is_braked_for(self):
+    # review finding: horizon 80 m, plan never under 8 m/s (a roll): the check must not block a detected sign
+    owner = EnhancedStop()
+    self.assertTrue(run(owner, range(20), sign=True, model_min_speed_mps=8.).forcing)
+    self.assertTrue(run(owner, range(20, 120), sign=False, model_min_speed_mps=8.).forcing)   # sign lost: still not let go
+
+  def test_a_hedge_close_to_the_stop_does_not_let_go(self):
+    owner = EnhancedStop()
+    run(owner, range(20), model_min_speed_mps=2., horizon_m=60.)
+    self.assertTrue(run(owner, range(20, 60), model_min_speed_mps=6., horizon_m=80.).forcing)    # under the release speed
+    plan = owner.step(frame(60, model_min_speed_mps=2., horizon_m=30.), ACCORD)
+    held_at = plan.tracked_distance_m
+    self.assertTrue(run(owner, range(61, 100), model_min_speed_mps=8., horizon_m=held_at).forcing)  # path ends at the stop
+
+  def test_braking_resumes_at_once_when_the_model_changes_back(self):
+    owner = EnhancedStop()
+    run(owner, range(20), model_min_speed_mps=2.)
+    self.assertFalse(run(owner, range(20, 45), model_min_speed_mps=8.).forcing)
+    self.assertTrue(owner.step(frame(45, model_min_speed_mps=2.), ACCORD).forcing)
+
+
 if __name__ == '__main__':
   unittest.main()

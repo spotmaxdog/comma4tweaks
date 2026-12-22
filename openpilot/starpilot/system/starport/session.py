@@ -840,6 +840,8 @@ class ProjectionSession(Session):
     self.fix_actions: tuple[str, ...] = ()
     # set by the supervisor with the wired hands-free toggle: connects to the car's address, returns this comma's address or ""
     self.connect_handsfree: Callable[[str], str] | None = None
+    self.retry_handsfree: Callable[[bool], str | None] | None = None
+    self.handsfree_pending = False  # hands-free did not link at setup; keep asking while the car withholds the screen
     self.focus_requested_at: float | None = None
     self.focus_granted_at: float | None = None
     self.focus_changed_at: float | None = None
@@ -1103,8 +1105,26 @@ class ProjectionSession(Session):
     if sent:
       self.phone_address = linked
       self._send_pairing_request(car_bt.get("pairing_methods") or [])
+    self.handsfree_pending = bool(car_address) and not sent and self.retry_handsfree is not None
     self.event("handsfree_link", has_car_address=bool(car_address), pairing_request_sent=sent)
     return sent
+
+  def _service_handsfree(self) -> None:
+    """A hands-free link that arrives late: pair and ask for the screen again, with a fresh set of focus retries."""
+    phone = self.retry_handsfree(self.focus_granted_at is not None)
+    if phone is None:
+      self.handsfree_pending = False
+    if not phone:
+      return
+    self.handsfree_pending = False
+    self.phone_address = phone
+    car_bt = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {}).get("bluetooth") or {}
+    self._send_pairing_request(car_bt.get("pairing_methods") or [])
+    self.focus_retries = 0
+    self.focus_retry_due = None
+    self.focus_retry_ended = False
+    self.event("handsfree_link", has_car_address=True, pairing_request_sent=True, late=True)
+    self.request_projection()
 
   def request_projection(self) -> None:
     """Ask for display focus; the Mazda donor needed this, DHU grants it unsolicited."""
@@ -1456,6 +1476,8 @@ class ProjectionSession(Session):
   def check_progress(self, now: float | None = None) -> None:
     measured = now is None
     now = time.monotonic() if measured else now
+    if self.handsfree_pending:
+      self._service_handsfree()
     if self.focus_retry_due is not None:
       self._service_focus_retry(now)
     if self.grace_focus_lost:

@@ -69,6 +69,8 @@ RFCOMM_BUSY_WAITS = (1.0, 2.0)   # the kernel can still hold the last session's 
 CAR_FIRST_WAIT = 8.0         # at ignition, give the car this long to open hands-free before the comma pages it
 WIRED_HFP_WAIT = 8.0         # wired hands-free: longest wait for the car to take the hands-free link
 WIRED_HFP_SETTLE = 1.0       # the car finishes its hands-free setup before it is asked for the screen
+WIRED_HFP_RETRY_DELAYS = (5.0, 10.0, 20.0, 30.0)  # after a failed link, page the car again; the last delay repeats
+WIRED_HFP_GIVE_UP = 600.0      # then hand Bluetooth back, so it is not held away from the rest of the comma all drive
 NO_STARPORT_WAIT = 8.0    # a paired device must offer wireless projection within this long
 USB_HANDSHAKE_WAIT = 10.0    # the car connected but sent no AOA START this long -> present as an accessory directly
 USB_CONFIGURE_WAIT = 15.0    # slower receivers need time to enumerate after the AOA switch
@@ -194,6 +196,7 @@ class Supervisor:
     self._paged_at = -COMMA_PAGE_WINDOW   # when this comma last asked BlueZ to connect to the car
     self._attempt_ended_at: float | None = None
     self._hfp_link = threading.Event()  # set when the chosen car opens the hands-free link
+    self._reset_wired_retry()
     self._hangups = 0                   # early hang-ups since the receiver last sent its Wi-Fi details
     self._attempt_frames = 0
     self._restart = threading.Event()
@@ -769,7 +772,12 @@ class Supervisor:
         return
       lease = getattr(self._bluez, 'lease', None)
       if lease is not None and lease.released:
-        if lease.session is None:
+        if lease.session is None and self._wired_car and self._wired_phone:
+          # Only the wait for a late hands-free link used this lease: stop waiting, keep the USB projection.
+          self.log("wired_handsfree", outcome="lease_lost", retries=self._wired_retries)
+          self._wired_car = ""
+          self._reset_wired_retry()
+        elif lease.session is None:
           self._set(error='Selected Bluetooth receiver changed or was unpaired')
           self.stop(timeout=0.0, graceful=0.0)
         else:
@@ -1719,7 +1727,58 @@ class Supervisor:
       finally:
         self._end_wired_handsfree()
 
+  def _reset_wired_retry(self, phone: str = "") -> None:
+    self._wired_phone = phone  # non-empty only while a wired session is still waiting for its hands-free link
+    self._wired_retries = 0
+    self._wired_give_up_at = time.monotonic() + WIRED_HFP_GIVE_UP
+    self._wired_retry_due = time.monotonic() + WIRED_HFP_RETRY_DELAYS[0]
+    self._wired_linked_at: float | None = None
+    self._wired_retry_thread: threading.Thread | None = None
+
+  def _wired_handsfree_retry(self, screen_granted: bool = False) -> str | None:
+    """Called from the session loop, so it never blocks on the car.
+
+    Returns this comma's address once a late link has settled, "" while still waiting, None when there is nothing left to do.
+    """
+    if not self._wired_car or not self._wired_phone:
+      return None
+    now = time.monotonic()
+    if self._hfp_link.is_set():
+      if self._wired_linked_at is None:
+        self._wired_linked_at = now
+      if now - self._wired_linked_at < WIRED_HFP_SETTLE:
+        return ""
+      self.log("wired_handsfree", outcome="linked_late", retries=self._wired_retries)
+      phone, self._wired_phone = self._wired_phone, ""
+      return phone
+    thread = self._wired_retry_thread
+    busy = thread is not None and thread.is_alive()
+    if screen_granted or now >= self._wired_give_up_at:
+      if busy:
+        return ""
+      self.log("wired_handsfree", outcome="not_needed" if screen_granted else "gave_up", retries=self._wired_retries)
+      self._end_wired_handsfree()
+      return None
+    if now < self._wired_retry_due or busy:
+      return ""
+    self._wired_retries += 1
+    self._wired_retry_due = now + WIRED_HFP_RETRY_DELAYS[min(self._wired_retries, len(WIRED_HFP_RETRY_DELAYS) - 1)]
+    self._wired_retry_thread = threading.Thread(target=self._page_wired_car, args=(self._wired_car, self._wired_retries),
+                                                name="aa_hfp_retry", daemon=True)
+    self._wired_retry_thread.start()
+    return ""
+
+  def _page_wired_car(self, address: str, attempt: int) -> None:
+    try:
+      if self._wired_car != address:
+        return  # the USB session ended while this thread was starting
+      self._phone().connect_handsfree(address)
+      self.log("wired_handsfree_retry", attempt=attempt, outcome="requested")
+    except Exception as error:  # refused and unanswered are both normal while the car is busy with another phone
+      self.log("wired_handsfree_retry", attempt=attempt, outcome="failed", kind=type(error).__name__, error=str(error)[:120])
+
   def _end_wired_handsfree(self) -> None:
+    self._reset_wired_retry()
     if not self._wired_car:
       return
     self._wired_car = ""
@@ -1729,7 +1788,11 @@ class Supervisor:
       self.log("wired_handsfree_release_failed", kind=type(error).__name__, error=str(error)[:120])
 
   def _wired_handsfree(self, car_address: str) -> str:
-    """Some cars give the screen only to a phone on hands-free. Returns this comma's address once linked, else ""."""
+    """Some cars give the screen only to a phone on hands-free. Returns this comma's address once linked, else "".
+
+    A car that does not link keeps hands-free registered until the USB session ends (see _wired_handsfree_retry),
+    so it can still connect once it lets go of another phone.
+    """
     address = car_address.upper()
     started = time.monotonic()
     try:
@@ -1743,20 +1806,27 @@ class Supervisor:
       self._wired_car = address
       self._hfp_link.clear()
       bluez.acquire()
+      phone = self._adapter_address()
+      unanswered = False
       try:
         bluez.connect_handsfree(address)
-      except RuntimeError as error:
-        self.log("wired_handsfree_connect_warning", error=str(error)[:120])
-      linked = self._hfp_link.wait(WIRED_HFP_WAIT)
+      except (RuntimeError, TimeoutError) as error:
+        unanswered = isinstance(error, TimeoutError)
+        self.log("wired_handsfree_connect_warning", kind=type(error).__name__, error=str(error)[:120])
+      # Already silent for the whole connect timeout: do not stall the session longer, the retries take over.
+      linked = self._hfp_link.wait(0.0 if unanswered else WIRED_HFP_WAIT)
       if linked:
         time.sleep(WIRED_HFP_SETTLE)
       connected = bool((bluez.snapshot(address)[1] or {}).get("connected"))
       self.log("wired_handsfree", outcome="linked" if linked else "no_link", waited_s=round(time.monotonic() - started, 1),
                car_connected=connected)
-      phone = self._adapter_address() if linked else ""
       if not phone:
         self._end_wired_handsfree()
-      return phone
+        return ""
+      if linked:
+        return phone
+      self._reset_wired_retry(phone)
+      return ""
     except Exception as error:
       self.log("wired_handsfree", outcome="failed", kind=type(error).__name__, error=str(error)[:120])
       self._end_wired_handsfree()
@@ -2082,6 +2152,7 @@ class Supervisor:
     session.own_address = self._adapter_address
     if config["connection"] == "wired" and config["wired_handsfree"]:
       session.connect_handsfree = self._wired_handsfree
+      session.retry_handsfree = self._wired_handsfree_retry
     session.touch_units = dict(config.get("touch_units_cache", {}))
     session.on_touch_units = self._remember_touch_units
     mode = session.start(config["device_name"], "comma.ai")

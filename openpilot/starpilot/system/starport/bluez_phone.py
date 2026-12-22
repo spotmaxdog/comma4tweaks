@@ -16,6 +16,7 @@ This module adds and releases the phone-specific profiles and identity:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import re
 import shutil
 import subprocess
@@ -97,10 +98,11 @@ class BluezPhone:
 
   # -------------------------------------------------------------------- D-Bus
 
-  def _call(self, path: str, interface: str, member: str, signature: str | None = None, body: tuple = (), timeout: float = 15.0):
+  def _call(self, path: str, interface: str, member: str, signature: str | None = None, body: tuple = (), timeout: float = 15.0,
+            exclusive: bool = True):
     address = DBusAddress(path, bus_name=BLUEZ, interface=interface)
     message = new_method_call(address, member, signature, body) if signature else new_method_call(address, member)
-    with self._lock:
+    with self._lock if exclusive else nullcontext():  # the router itself is safe for concurrent calls
       reply = self.router.send_and_get_reply(message, timeout=timeout)
     if reply.header.message_type == MessageType.error:
       name = reply.header.fields.get(HeaderFields.error_name, "org.bluez.Error.Failed")
@@ -191,7 +193,8 @@ class BluezPhone:
     info = self.device(address)
     if info is None:
       raise RuntimeError(f"{address} is not known to Bluetooth; pair the car first")
-    self._call(info["path"], DEVICE_IFACE, "ConnectProfile", "s", (HFP_HF_UUID,), timeout=timeout)
+    self._call(info["path"], DEVICE_IFACE, "ConnectProfile", "s", (HFP_HF_UUID,), timeout=timeout,
+               exclusive=False)  # an unanswered car must not hold up release for the whole timeout
 
   # ---------------------------------------------------------- phone identity
 

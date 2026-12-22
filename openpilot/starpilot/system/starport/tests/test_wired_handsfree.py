@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+import pytest
+
 from openpilot.starpilot.system.starport import supervisor as supervisor_module
 from openpilot.starpilot.system.starport.supervisor import Supervisor
 
@@ -15,6 +17,7 @@ def fixture(monkeypatch, *, paired=True, links=True):
   unit._pairing_until = 0.0
   unit._shared_bluetooth_owner = None
   unit._hfp_link = supervisor_module.threading.Event()
+  unit._reset_wired_retry()
   unit.log = Mock()
   phone = Mock()
   phone.snapshot.return_value = True, {"paired": paired, "connected": False}
@@ -43,11 +46,63 @@ def test_unpaired_car_is_left_alone(monkeypatch):
   assert unit.log.call_args.kwargs == {"outcome": "not_paired", "car_tail": "C8", "paired_tails": ["01"]}
 
 
-def test_no_link_sends_nothing_and_gives_back_bluetooth(monkeypatch):
+def test_no_link_sends_nothing_but_keeps_hands_free_for_the_car(monkeypatch):
   unit, phone = fixture(monkeypatch, links=False)
   assert unit._wired_handsfree(CAR) == ""
+  unit._release_phone.assert_not_called()
+  assert unit._selected_receiver() == CAR and unit._hfp_accepts(CAR)
+  unit._end_wired_handsfree()
   unit._release_phone.assert_called_once()
-  assert unit._selected_receiver() == ""
+  assert unit._selected_receiver() == "" and unit._wired_handsfree_retry() is None
+
+
+def test_unanswered_connect_keeps_hands_free_without_waiting_longer(monkeypatch):
+  unit, phone = fixture(monkeypatch, links=False)
+  monkeypatch.setattr(supervisor_module, "WIRED_HFP_WAIT", 30.0)
+  phone.connect_handsfree.side_effect = TimeoutError
+  assert unit._wired_handsfree(CAR) == ""
+  unit._release_phone.assert_not_called()
+
+
+def test_late_link_is_reported_once_after_it_settles(monkeypatch):
+  unit, phone = fixture(monkeypatch, links=False)
+  unit._wired_handsfree(CAR)
+  clock = [1000.0]
+  monkeypatch.setattr(supervisor_module.time, "monotonic", lambda: clock[0])
+  monkeypatch.setattr(supervisor_module, "WIRED_HFP_SETTLE", 1.0)
+  unit._hfp_link.set()
+  assert unit._wired_handsfree_retry() == ""
+  clock[0] += 1.1
+  assert unit._wired_handsfree_retry() == "39:90:21:64:07:00"
+  assert unit._wired_handsfree_retry() is None
+  unit._release_phone.assert_not_called()
+
+
+@pytest.mark.parametrize("granted", [True, False])
+def test_waiting_ends_and_gives_back_bluetooth(monkeypatch, granted):
+  unit, phone = fixture(monkeypatch, links=False)
+  unit._wired_handsfree(CAR)
+  if not granted:
+    monkeypatch.setattr(supervisor_module.time, "monotonic", lambda: unit._wired_give_up_at)
+  assert unit._wired_handsfree_retry(granted) is None
+  unit._release_phone.assert_called_once()
+  assert unit._wired_car == ""
+
+
+def test_retry_pages_the_car_on_the_schedule(monkeypatch):
+  unit, phone = fixture(monkeypatch, links=False)
+  unit._wired_handsfree(CAR)
+  clock = [unit._wired_retry_due - 0.1]
+  monkeypatch.setattr(supervisor_module.time, "monotonic", lambda: clock[0])
+  phone.connect_handsfree.reset_mock(side_effect=True)
+  unit._wired_handsfree_retry()
+  assert unit._wired_retry_thread is None
+  for count, delay in enumerate((10.0, 20.0, 30.0, 30.0), start=1):
+    clock[0] = unit._wired_retry_due
+    unit._wired_handsfree_retry()
+    unit._wired_retry_thread.join(2.0)
+    assert phone.connect_handsfree.call_count == count
+    assert unit._wired_retry_due == clock[0] + delay
 
 
 def test_lease_failure_gives_back_bluetooth(monkeypatch):
@@ -76,3 +131,17 @@ def test_usb_cleanup_error_still_clears_the_wired_car(monkeypatch):
     pass
   assert unit._wired_car == "" and unit._selected_receiver() == ""
   unit._release_phone.assert_called_once()
+
+
+def test_losing_the_lease_while_waiting_keeps_the_projection(monkeypatch):
+  unit, phone = fixture(monkeypatch, links=False)
+  unit._wired_handsfree(CAR)
+  bluez = Mock()
+  bluez.lease.released, bluez.lease.session = True, None
+  unit._bluez, unit._shared_bluetooth_owner = bluez, Mock()
+  unit.recover_wifi, unit.stop = Mock(), Mock()
+  unit._projection_enabled = lambda: True
+  unit.maintain()
+  unit.stop.assert_not_called()
+  bluez.close.assert_called_once()
+  assert unit._bluez is None and unit._wired_car == "" and unit._wired_handsfree_retry() is None

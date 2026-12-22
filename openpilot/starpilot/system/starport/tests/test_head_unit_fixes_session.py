@@ -4,6 +4,7 @@ import pytest
 
 from openpilot.starpilot.system.starport import head_unit_fixes as hf
 from openpilot.starpilot.system.starport.quirk_state import QuirkState
+from openpilot.starpilot.system.starport.session import BLUETOOTH_PAIRING_REQUEST, VIDEO_FOCUS_REQUEST
 from openpilot.starpilot.system.starport.tests.fake_head_unit import (
   BLUETOOTH_CHANNEL, PHONE_STATUS_CHANNEL, SENSOR_CHANNEL, VENDOR_CHANNEL, FakeHeadUnit, make_identity)
 from openpilot.starpilot.system.starport.tests.test_starport import connect, delta_au, keyframe_au, pump_until
@@ -104,6 +105,32 @@ def test_wired_handsfree_sends_pairing_request_with_the_linked_address(identity)
 def test_wired_handsfree_without_a_link_sends_no_pairing_request(identity):
   hu, asked = handsfree_session(identity, "")
   assert asked == ["F8:36:9B:0A:7D:C8"] and hu.pairing_requests == []
+
+
+def test_late_handsfree_link_pairs_and_asks_for_the_screen_again(identity):
+  hu = FakeHeadUnit(identity, bolt=True)
+  session = connect(hu, identity)
+  late = [""]
+  session.connect_handsfree = lambda car: ""
+  session.retry_handsfree = lambda granted: late[0]
+  session.authenticate()
+  session.start("StarPilot", "comma.ai")
+  assert session.handsfree_pending
+  send, sent = session.send, []
+  session.send = lambda channel, kind, data=b"", **kw: sent.append(kind)
+  session.check_progress()
+  assert not sent
+  session.focus_retry_ended, session.focus_retries = True, 4
+  late[0] = "39:90:21:64:07:00"
+  session.check_progress()
+  assert sent == [BLUETOOTH_PAIRING_REQUEST, VIDEO_FOCUS_REQUEST]
+  assert not session.handsfree_pending and not session.focus_retry_ended and session.focus_retries == 0
+  session.check_progress()
+  assert len(sent) == 2
+  session.send = send
+  session.shutdown()
+  session.peer.close()
+  hu.thread.join(5)
 
 
 def test_wired_handsfree_ignores_a_preloaded_profile_address(identity):

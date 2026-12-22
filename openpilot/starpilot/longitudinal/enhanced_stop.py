@@ -51,9 +51,17 @@ class StopTune:
   distance_control: bool = False
   distance_handoff: bool = False
   model_dashboard_sign_distance: bool = False
+  # A light stop (no sign) is only believed while the driving model itself plans to slow below this somewhere on its path.
+  # None: not checked. model_stop_release_s: how long the plan must stay above it before a committed light stop is let go.
+  model_stop_speed_mps: float | None = None
+  model_stop_release_s: float = 1.0
 
 
 def vehicle_tune(fingerprint: str) -> StopTune:
+  if fingerprint == 'HONDA_ACCORD':
+    # owner 2026-12-21: two false stops. A short model path (64-110 m) read as a light while the model never planned under
+    # 5 m/s; every real stop on those drives had the plan below 4.3 m/s from the first braking frame (8 replayed episodes).
+    return StopTune(model_stop_speed_mps=5.0)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
     return StopTune(distance_control=True)
   if fingerprint == 'KIA_CARNIVAL_HEV_4TH_GEN':
@@ -99,6 +107,7 @@ class StopFrame:
   always_hold: bool = False
   acceleration_ns: int = 0
   sample_ns: int = 0
+  model_min_speed_mps: float | None = None  # slowest speed anywhere on the model's planned path
 
 
 @dataclass(frozen=True)
@@ -130,6 +139,7 @@ class EnhancedStop:
     self.forcing = False
     self.from_light = False
     self.light_clear_ns = 0
+    self.no_stop_since_ns = 0
     self.override_until_ns = 0
     self.resume_until_ns = 0
     self.entry_speed = None
@@ -321,7 +331,11 @@ class EnhancedStop:
     else:
       self.braking_samples = ()
     permitted = spatial_permitted and not lead
-    model_path = frame.light and model_active and permitted and not curved
+    # the model's own plan: unknown (None / not finite) never counts against a stop
+    slowest = frame.model_min_speed_mps
+    model_keeps_going = bool(tune.model_stop_speed_mps is not None and available and slowest is not None and
+                             math.isfinite(slowest) and slowest > tune.model_stop_speed_mps and not frame.model_should_stop)
+    model_path = frame.light and model_active and permitted and not curved and not model_keeps_going
     plausible = sign_estimate is None or speed * speed <= 2 * SIGN_LONG_PATH_MAX_DECEL * max(sign_estimate, 1.0)
     current_range = frame.vision_distance_m
     sign_path = (frame.sign and permitted and speed < SIGN_MAX_SPEED_MPS and
@@ -395,6 +409,16 @@ class EnhancedStop:
         self.light_clear_ns = 0
     else:
       self.light_clear_ns = 0
+    # Let go of a committed light stop the model has dropped. Never a sign stop, a queue at a sign, or a car already stopped.
+    if (self.forcing and self.from_light and model_keeps_going and not held and not frame.standstill and
+        not self.sign_confirmed and sign_estimate is None and self.queue_line is None):
+      self.no_stop_since_ns = self.no_stop_since_ns or now
+      if now - self.no_stop_since_ns >= tune.model_stop_release_s * 1e9:
+        self.forcing = self.from_light = force = False
+        self.timer = 0
+        self.no_stop_since_ns = 0
+    else:
+      self.no_stop_since_ns = 0
     if self.forcing and frame.standstill and not force:
       self.override_until_ns = now + 10_000_000_000
     if driver_release and force:

@@ -30,6 +30,7 @@ URGENCY_DISTANCE, URGENCY_SPEED = 40.0, 10.0  # m, m/s: the old chevron's closen
 LEAD_OPACITY = {False: (0.7, 1.0), True: (0.35, 0.5)}  # (calm, urgent), keyed by disengaged
 STOP_OPACITY = 0.9  # white while planned; the committed red is drawn at full strength
 TEXT_MIN = 16  # px; lead text fades out below this size rather than shrink unreadably
+TEXT_BACKING = 0.35  # opacity of the dark plate behind the lead text, which stands on the car ahead or a bright sky
 STOP_FADE = (6.0, 10.0)  # m, the stop line fades out over this range as the car closes in
 
 # Planned stop, ported from openpilot master's mici model renderer.
@@ -116,6 +117,8 @@ class LeadMarker:
     self.gliding = False
     self.d_filter = FirstOrderFilter(0.0, 0.2, 1 / gui_app.target_fps, initialized=False)
     self.fade_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    # px the drawn path reaches above the line; its end jumps from one path point to the next, the text must not
+    self.lift_filter = FirstOrderFilter(0.0, 0.2, 1 / gui_app.target_fps, initialized=False)
 
   def follow(self, d: float, info) -> None:
     """Glide along the path to a new car, closer ones at once and farther ones once they last; flickers are ignored."""
@@ -133,7 +136,7 @@ class LeadMarker:
 
   def lose(self) -> None:
     self.info, self.held_frames, self.gliding = None, 0, False
-    self.d_filter.initialized = False
+    self.d_filter.initialized = self.lift_filter.initialized = False
 
 
 class StopPoint:
@@ -256,6 +259,7 @@ class PathMarkers:
       lead.lose()
     else:
       lead.strip, lead.box = box, bounds(box)
+      lead.lift_filter.update(self._path_lift(lead.box))
     info = lead.info
     lead.fade_filter.update(calm + (urgent - calm) * urgency(float(info.dRel), info.vRel) if box is not None and info is not None else 0.0)
     if lead.fade_filter.x < 0.01:
@@ -314,7 +318,19 @@ class PathMarkers:
       strip[:, 1] -= max(0.0, float(strip[:, 1].max()) - (rect.y + rect.height - line_px[1]))
     return strip.astype(np.float32)
 
+  def _path_lift(self, line: rl.Rectangle) -> float:
+    """How far the drawn path reaches above the lead line where the text stands: the ribbon runs on past the car ahead."""
+    points = self._path.projected_points
+    if len(points) == 0:
+      return 0.0
+    dx, dy = self._draw_offset()
+    reach = max(line.width / 2, self.LEAD_INFO_FONT)
+    y = points[np.abs(points[:, 0] + dx - (line.x + line.width / 2)) <= reach, 1]
+    lift = line.y - (float(y.min()) + dy) if len(y) else 0.0
+    return max(lift, 0.0) if math.isfinite(lift) else 0.0
+
   def _draw_markers(self):
+    """The lines. Their numbers come from _draw_marker_text, which the renderers call last."""
     if not self._paint:
       return
     stop = self._stop_point
@@ -322,30 +338,31 @@ class PathMarkers:
       alpha = stop.fade_filter.x if stop.committed else stop.fade_filter.x * STOP_OPACITY
       base = COLOR_FORCE_STOP if stop.committed else rl.WHITE
       draw_polygon(self._rect, stop.strip, rl.Color(base.r, base.g, base.b, int(255 * alpha)))
-    try:
-      self._draw_lead_marker(stop)
-    finally:
-      markers = self._markers
-      if stop.box is not None and stop.strip is not None and markers is not None and markers.show_distance_numbers:
-        self._draw_stop_number(stop.box, stop_number_text(stop.d, markers.metric), min(1.0, stop.fade_filter.x))
-
-  def _draw_lead_marker(self, stop):
     lead = self._lead
-    if lead.box is None or lead.strip is None:
-      return
-    alpha = lead.fade_filter.x
-    color = lead_marker_color(self.road_style, alpha)
-    draw_polygon(self._rect, lead.strip, color if color is not None else rl.Color(255, 255, 255, int(255 * alpha)))
-    markers = self._marker_input()
-    text = format_lead_info(lead.info, markers.info_mode, markers.metric) if lead.info is not None else ""
-    if markers.show_distance_numbers and markers.info_mode == LeadInfoMode.DISTANCE:
-      text = strip_units(text)
-    if text:
-      self._draw_lead_info(lead.box, text, min(1.0, alpha / LEAD_OPACITY[True][0]), stop.box)
+    if lead.box is not None and lead.strip is not None:
+      alpha = lead.fade_filter.x
+      color = lead_marker_color(self.road_style, alpha)
+      draw_polygon(self._rect, lead.strip, color if color is not None else rl.Color(255, 255, 255, int(255 * alpha)))
 
-  def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None):
-    """The number over a smaller unit, as large as fits the path under the lead line (LEAD_INFO_MIN to LEAD_INFO_FONT); centered
-    below the line, or above it when there's no room or it would cover the stop line. Fades out below TEXT_MIN."""
+  def _draw_marker_text(self):
+    """The lead and stop numbers, after everything else on the road: Blendful's center line and the radar dots (the car ahead's
+    own among them) are drawn after the lines and would cover them."""
+    if not self._paint:
+      return
+    lead, stop, markers = self._lead, self._stop_point, self._marker_input()
+    if lead.box is not None and lead.strip is not None and lead.info is not None:
+      text = format_lead_info(lead.info, markers.info_mode, markers.metric)
+      if markers.show_distance_numbers and markers.info_mode == LeadInfoMode.DISTANCE:
+        text = strip_units(text)
+      if text:
+        self._draw_lead_info(lead.box, text, min(1.0, lead.fade_filter.x / LEAD_OPACITY[True][0]), stop.box, lead.lift_filter.x)
+    if stop.box is not None and stop.strip is not None and self._markers is not None and markers.show_distance_numbers:
+      self._draw_stop_number(stop.box, stop_number_text(stop.d, markers.metric), min(1.0, stop.fade_filter.x))
+
+  def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None, lift: float = 0.0):
+    """The number over a smaller unit, sized to the lead line (LEAD_INFO_MIN to LEAD_INFO_FONT) and centered above it, over the end
+    of the path (lift) so the path is never behind it. Below the line, on the path, only when the top of the view has no room or
+    it would cover the stop line. Fades out below TEXT_MIN."""
     font, gap, rect = gui_app.font(FontWeight.SEMI_BOLD), self.LINE_PX[1], self._rect
     number, _, unit = text.partition(" ")
     cap = self.LEAD_INFO_FONT
@@ -361,10 +378,17 @@ class PathMarkers:
     # draw_text_ex draws FONT_SCALE larger than the size it is given, so stack and place by the drawn size
     width, height = max(w for _, _, w in lines), sum(s for _, s, _ in lines) * FONT_SCALE
     center = min(max(line.x + line.width / 2, rect.x + gap + width / 2), rect.x + rect.width - gap - width / 2)
-    y = line.y + line.height + gap
-    if y + height > rect.y + rect.height - gap or (avoid is not None and rl.check_collision_recs(
-        rl.Rectangle(center - width / 2, y, width, height), avoid)):
-      y = line.y - gap - height
+    pad = max(2, round(size / 10))
+    above, below = line.y - gap - height, line.y + line.height + gap
+    top, bottom = rect.y + gap, rect.y + rect.height - gap - height
+    for y in (above - lift, above, below):  # over the path's end, then over just the line, then on the path
+      box = rl.Rectangle(center - width / 2 - pad, y, width + 2 * pad, height)
+      if top <= y <= bottom and not (avoid is not None and rl.check_collision_recs(box, avoid)):
+        break
+    else:
+      y = min(max(above, top), bottom)
+      box = rl.Rectangle(center - width / 2 - pad, y, width + 2 * pad, height)
+    rl.draw_rectangle_rounded(box, 0.3, 8, rl.Color(0, 0, 0, int(255 * TEXT_BACKING * alpha)))
     a, o = int(255 * alpha), max(1, round(size / 30))  # outline grows with the text so it holds over bright road
     for label, label_size, label_width in lines:
       x = center - label_width / 2

@@ -320,25 +320,119 @@ def test_stop_line_is_centered_on_the_path_on_a_curve():
   assert abs(on_path - CX) > 100, 'upstream centered it on the straight-ahead line instead'
 
 
-def draw_text(monkeypatch, line, avoid=None, text='66 ft', alpha=.5):
+def draw_text(monkeypatch, line, avoid=None, text='66 ft', alpha=.5, lift=0., plate=None):
   renderer, draw = Renderer(), Mock()
   monkeypatch.setattr(pm.gui_app, 'font', lambda *_: object())
   monkeypatch.setattr(pm, 'measure_text_cached', lambda _font, label, size: NS(x=size * len(label) / 2, y=size))
   monkeypatch.setattr(pm.rl, 'draw_text_ex', draw)
-  renderer._draw_lead_info(line, text, alpha, avoid)
+  monkeypatch.setattr(pm.rl, 'draw_rectangle_rounded', plate or Mock())
+  renderer._draw_lead_info(line, text, alpha, avoid, lift)
   return [(call.args[1], call.args[2].x, call.args[2].y, call.args[3], call.args[5].r, call.args[5].a)
           for call in draw.call_args_list if call.args[5].r == 255]
 
 
-@pytest.mark.parametrize('line_y,avoid,top', [
-  (500., None, 500. + 16 + 16),  # below the line, on the path
-  (H - 40., None, H - 40. - 16 - 64 * pm.FONT_SCALE),  # no room below
-  (500., rl.Rectangle(0, 540, W, 16), 500. - 16 - 64 * pm.FONT_SCALE),  # would cover the stop line
+TALL = 64 * pm.FONT_SCALE  # the 40 px number over its 24 px unit, as drawn
+
+
+@pytest.mark.parametrize('line_y,avoid,lift,top', [
+  (500., None, 0., 500. - 16 - TALL),  # above the line
+  (500., None, 30., 500. - 30 - 16 - TALL),  # above the end of the path, which runs on past the car
+  (110., None, 30., 110. - 16 - TALL),  # no room over the path's end: just over the line
+  (60., None, 0., 60. + 16 + 16),  # no room at the top of the view
+  (500., rl.Rectangle(0, 440, W, 16), 0., 500. + 16 + 16),  # would cover the stop line
+  (60., rl.Rectangle(0, 100, W, 16), 0., 16.),  # neither place is free: stays in view, above
 ])
-def test_number_sits_over_a_smaller_unit_below_the_line_unless_it_cannot(monkeypatch, line_y, avoid, top):
-  drawn = draw_text(monkeypatch, rl.Rectangle(1000, line_y, 200, 16), avoid)
+def test_number_sits_over_a_smaller_unit_above_the_line_unless_it_cannot(monkeypatch, line_y, avoid, lift, top):
+  drawn = draw_text(monkeypatch, rl.Rectangle(1000, line_y, 200, 16), avoid, lift=lift)
   assert drawn == [('66', 1080., pytest.approx(top), 40, 255, 127),
                    ('ft', 1100. - 12, pytest.approx(top + 40 * pm.FONT_SCALE), 24., 255, 127)]
+
+
+def test_text_stands_on_a_subtle_dark_plate(monkeypatch):
+  plate = Mock()
+  draw_text(monkeypatch, rl.Rectangle(1000, 500, 200, 16), alpha=1., plate=plate)
+  box, *_, color = plate.call_args.args
+  assert (box.x, box.y, box.width, box.height) == pytest.approx((1080. - 4, 500. - 16 - TALL, 40 + 8, TALL))
+  assert (color.r, color.g, color.b, color.a) == (0, 0, 0, 89)
+
+
+def with_path(renderer, far):
+  """The ribbon the renderers draw, from 3 m to far, projected with the test camera."""
+  x = np.linspace(3., far, 30)
+  left, right = (np.column_stack((CX + sign * .9 * F / x, HORIZON + F * 1.22 / x)) for sign in (-1, 1))
+  renderer._path.projected_points = np.vstack((left, right[::-1])).astype(np.float32)
+  return HORIZON + F * 1.22 / far
+
+
+@pytest.mark.parametrize('d', [6., 12., 30.])
+@pytest.mark.parametrize('font,line_px,lead_line_px', [
+  (large_model.ModelRenderer.LEAD_INFO_FONT, large_model.ModelRenderer.LINE_PX, None),
+  (small_model.ModelRenderer.LEAD_INFO_FONT, small_model.ModelRenderer.LINE_PX, small_model.ModelRenderer.LEAD_LINE_PX),
+])
+def test_the_drawn_path_is_never_behind_the_number(monkeypatch, font, line_px, lead_line_px, d):
+  renderer, plate = Renderer(), Mock()
+  renderer.LEAD_INFO_FONT, renderer.LINE_PX, renderer.LEAD_LINE_PX = font, line_px, lead_line_px
+  monkeypatch.setattr(pm.gui_app, 'font', lambda *_: object())
+  monkeypatch.setattr(pm, 'measure_text_cached', lambda _font, label, size: NS(x=size * len(label) / 2, y=size))
+  monkeypatch.setattr(pm.rl, 'draw_text_ex', Mock())
+  monkeypatch.setattr(pm.rl, 'draw_rectangle_rounded', plate)
+  end = with_path(renderer, 1.4 * d)
+  run(renderer, messages(lead(d)), markers=replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=False))
+  line = renderer._lead.box
+  assert line is not None and renderer._lead.lift_filter.x == pytest.approx(line.y - end, abs=1.)
+  renderer._draw_marker_text()
+  box = plate.call_args.args[0]
+  assert box.y + box.height <= min(line.y, end) - line_px[1] + 1.
+
+
+def test_path_lift_starts_fresh_for_the_next_car_and_is_zero_without_a_path():
+  renderer = Renderer()
+  run(renderer, messages(lead(20.)), frames=3)
+  assert renderer._lead.lift_filter.x == 0.
+  with_path(renderer, 30.)
+  run(renderer, messages())  # lead gone
+  run(renderer, messages(lead(20.)))
+  line = renderer._lead.box
+  assert line is not None and renderer._lead.lift_filter.x == pytest.approx(line.y - (HORIZON + F * 1.22 / 30.), abs=1.)
+
+
+def test_both_numbers_are_drawn_apart_from_the_lines(monkeypatch):
+  renderer = Renderer()
+  order = []
+  monkeypatch.setattr(pm, 'draw_polygon', lambda *_args, **_kw: order.append('line'))
+  renderer._draw_lead_info = lambda *_args: order.append('lead number')
+  renderer._draw_stop_number = lambda *_args: order.append('stop number')
+  sm = messages(lead(60.), source=pm.E2E, stop_m=28.)
+  sm['modelV2'].leadsV3 = [NS(prob=.9, x=[60.], y=[0.], v=[10.])]
+  sm.updated['modelV2'] = True
+  run(renderer, sm, frames=90, markers=replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=False))
+  renderer._draw_markers()
+  assert order == ['line', 'line'], 'stop and lead line, no text yet'
+  renderer._draw_marker_text()
+  assert order[2:] == ['lead number', 'stop number']
+  renderer._paint = False
+  renderer._draw_marker_text()
+  assert len(order) == 4
+
+
+@pytest.mark.parametrize('module', [large_model, small_model])
+def test_both_renderers_draw_the_numbers_after_everything_else_on_the_road(monkeypatch, module):
+  # StarPort's projection draws with the large renderer
+  sm = SubMaster(carOutput=NS(actuatorsOutput=NS(torque=0.)), selfdriveState=NS(experimentalMode=False), modelV2=NS(),
+                 extrinsicsCalibration=NS(height=[]), radarState=NS(leadOne=None))
+  sm.recv_frame = defaultdict(lambda: 1)
+  monkeypatch.setattr(module, 'ui_state', NS(sm=sm, started_frame=0, CP=None, status=UIStatus.ENGAGED))
+  view, order = object.__new__(module.ModelRenderer), Mock()
+  view._path = ModelPoints(raw_points=np.array([[10, 0, 0]], dtype=np.float32))
+  view._rect, view._longitudinal_control, view._transform_dirty, view.road_style = rl.Rectangle(0, 0, W, H), True, False, {}
+  for name in ('_torque_filter', '_disengaged_path_alpha', '_update_model', '_update_markers'):
+    setattr(view, name, Mock())
+  view._visual_status = lambda: UIStatus.ENGAGED
+  view._draw_blind_spot_lanes, view._draw_lane_lines, view._draw_path = order.blind_spot, order.lanes, order.path
+  view._draw_markers, view._draw_marker_text = order.lines, order.numbers
+  view.blendful, view.radar_points = NS(draw=order.blendful), NS(draw=order.dots)
+  view._render(view._rect)
+  assert [call[0] for call in order.mock_calls] == ['blind_spot', 'lanes', 'path', 'lines', 'blendful', 'dots', 'numbers']
 
 
 def test_text_keeps_its_size_at_the_minimum(monkeypatch):

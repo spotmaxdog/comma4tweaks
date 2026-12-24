@@ -127,6 +127,7 @@ def test_transform_guard_preserves_render_projection_updates(renderer, monkeypat
   renderer._update_raw_points = Mock()
   renderer._update_markers = Mock()
   renderer._draw_markers = Mock()
+  renderer._draw_marker_text = Mock()
   renderer._transform_dirty = True
 
   renderer._render(renderer._clip_region)
@@ -244,6 +245,7 @@ def test_large_render_updates_markers_every_frame_and_keeps_lane_invalidation(re
   view._draw_lane_lines = Mock()
   view._draw_path = Mock()
   view._draw_markers = Mock()
+  view._draw_marker_text = Mock()
   view._transform_dirty = True
   view._render(renderer._clip_region)
   assert view._update_model.call_args.kwargs == {"update_lane_geometry": True}

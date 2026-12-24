@@ -231,6 +231,7 @@ class ModelRenderer(PathMarkers, ModelGeometry, Widget):
       blendful.draw(self._rect)
     if radar_points := getattr(self, 'radar_points', None):
       radar_points.draw(sm, self, rect)
+    self._draw_marker_text()  # last: nothing on the road paints over the numbers
 
   def _update_model(self, lead, path_x_array, *, update_lane_geometry: bool = True):
     """Update model visualization data based on model message"""

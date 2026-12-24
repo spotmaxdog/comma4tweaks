@@ -171,6 +171,7 @@ class ModelRenderer(PathMarkers, ModelGeometry, Widget):
       blendful.draw(self._rect)
     if getattr(self, '_paint', True) and (radar_points := getattr(self, 'radar_points', None)):
       radar_points.draw(sm, self, rect)
+    self._draw_marker_text()  # last: nothing on the road paints over the numbers
 
   @staticmethod
   def _can_show_disengaged_path(sm) -> bool:

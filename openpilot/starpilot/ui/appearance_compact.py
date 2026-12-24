@@ -160,7 +160,7 @@ class AppearanceCompact:
 
   def _lead_info_options(self, source, refresh) -> None:
     selector = NavScroller()
-    cards: list[BigButton] = [GreyBigButton("lead info", "shown below the lead line")]
+    cards: list[BigButton] = [GreyBigButton("lead info", "shown above the lead line")]
     for choice in LEAD_INFO_LABELS:
       button = BigButton(choice.lower(), "selected" if choice == source.value else "choose")
 

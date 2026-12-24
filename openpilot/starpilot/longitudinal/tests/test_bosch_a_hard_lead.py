@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from openpilot.starpilot.longitudinal import bosch_a_upstream, human_following as hf
+from openpilot.starpilot.longitudinal import bosch_a_upstream, follow_distance, human_following as hf
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import NEWBORN_LEAD_FRAMES, NewbornLeadHold
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_start_speed_floor import ACCORD_HYBRID, crawl_sm
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_toggles import BOSCH_A, NOT_BOSCH_A, RADAR_OFF, RecordingSolver
@@ -148,6 +148,22 @@ class TestBrakingStartSpeed(unittest.TestCase):
     self.assertEqual(out[-1], 10.0)
 
 
+class TestStoppedLeadShift(unittest.TestCase):
+  def test_gone_at_once_behind_a_hard_braking_lead_and_back_slowly(self):
+    s = bosch_a_upstream.StoppedLeadShift(follow_distance.STOPPED_LEAD_SHIFT_M, 0.05)
+    self.assertAlmostEqual(s.update(radar_state(lead(a=0.0))), 0.6)
+    self.assertAlmostEqual(s.update(radar_state(lead(a=-1.25))), 0.3)
+    self.assertEqual(s.update(radar_state(lead(a=-1.5))), 0.0)
+    self.assertEqual(s.update(radar_state(lead(a=0.0), lead(a=-2.0))), 0.0)  # either lead
+    back = [s.update(radar_state(lead(a=0.0))) for _ in range(41)]
+    self.assertAlmostEqual(back[0], 0.015)
+    self.assertAlmostEqual(back[-1], 0.6)
+
+  def test_no_lead_leaves_the_full_shift(self):
+    s = bosch_a_upstream.StoppedLeadShift(0.6, 0.05)
+    self.assertEqual(s.update(radar_state(NONE)), 0.6)
+
+
 class TestPlanner(unittest.TestCase):
   def build(self, cp, cls=bosch_a_upstream.LongitudinalPlanner):
     with patch.object(mpc, 'AcadosOcpSolverCython', RecordingSolver):
@@ -159,10 +175,12 @@ class TestPlanner(unittest.TestCase):
       self.assertIsNotNone(p.hard_lead_paths)
       self.assertIs(p.bosch_a_human[0], p.hard_lead_paths)
       self.assertIsNotNone(p.braking_start_speed)
+      self.assertIsNotNone(p.stopped_lead_shift)
     for cp in (RADAR_OFF, *NOT_BOSCH_A):
       p = self.build(cp)
       self.assertIsNone(p.hard_lead_paths, cp)
       self.assertIsNone(p.braking_start_speed, cp)
+      self.assertIsNone(p.stopped_lead_shift, cp)
 
   def trace(self, p, frames=70, **kw):
     out = []

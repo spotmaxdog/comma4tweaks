@@ -193,7 +193,7 @@ class OnroadView:
     gui_app.add_render_prepare(self.torque_bar.prepare, self.torque_bar.close)
     if fonts.profile == Profile.LARGE:
       self.accel_bar = AccelBarWidget()
-      self.large_confidence = ConfidenceTracker(gui_app.target_fps)
+      self.large_confidence = ConfidenceTracker()
       from openpilot.starpilot.ui.onroad_horizon_dock import HorizonDock
       self.dock = HorizonDock(fonts) if projection_viewport is None else None
       if self.dock:

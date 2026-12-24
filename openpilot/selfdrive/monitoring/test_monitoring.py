@@ -402,7 +402,8 @@ def test_night_star_timing_is_the_default():
 
 
 def test_testing_mode_selects_the_monitoring_timing():
-  # Testing Mode (DmSilentMode) on uses the 24 h timing; off, the default, keeps the stock schedule
+  # Testing Mode (DmSilentMode) on uses the 24 h timing; off, the default, keeps this fork's schedule: the stock one times
+  # TIMEOUT_SCALE (starpilot/monitoring_sensitivity.py), with the stock ladder and lockout
   class SavedPreference:
     def __init__(self, testing):
       self.testing = testing
@@ -412,9 +413,9 @@ def test_testing_mode_selects_the_monitoring_timing():
       return self.testing
 
   stock = monitoring_settings_for(SavedPreference(False))
-  assert (stock._VISION_POLICY_ALERT_1_TIMEOUT, stock._VISION_POLICY_ALERT_2_TIMEOUT, stock._VISION_POLICY_ALERT_3_TIMEOUT) == (5., 8., 13.)
+  assert (stock._VISION_POLICY_ALERT_1_TIMEOUT, stock._VISION_POLICY_ALERT_2_TIMEOUT, stock._VISION_POLICY_ALERT_3_TIMEOUT) == (15., 24., 39.)
   assert (stock._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT, stock._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT,
-          stock._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT) == (5., 15., 25.)
+          stock._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT) == (15., 45., 75.)
   assert (stock._MAX_ALERT_3, stock._MAX_NO_RESPONSE) == (2, 1)
   night = monitoring_settings_for(SavedPreference(True))
   assert night._VISION_POLICY_ALERT_3_TIMEOUT == night._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 86400.
@@ -424,11 +425,11 @@ def test_testing_mode_selects_the_monitoring_timing():
 
 def test_testing_mode_unset_keeps_the_stock_timing(tmp_path):
   # Testing Mode is off by default: an unset key (process replay and tests start dmonitoringd without manager), a params
-  # library that predates the key, or an unreadable value all keep stock driver monitoring.
+  # library that predates the key, or an unreadable value all keep this fork's schedule, never Testing Mode's.
   from openpilot.common.params import Params
   unset = monitoring_settings_for(Params(str(tmp_path)))
-  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 13.
-  assert monitoring_settings_for(OldParamsLibrary())._VISION_POLICY_ALERT_3_TIMEOUT == 13.
+  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 39.
+  assert monitoring_settings_for(OldParamsLibrary())._VISION_POLICY_ALERT_3_TIMEOUT == 39.
 
 
 class OldParamsLibrary:

@@ -13,6 +13,10 @@ Outside it the request is graduated, never a step:
   above the band          OVERSPEED_GAIN * the overspeed beyond the band, no deeper than OVERSPEED_MAX_DECEL
   both                    the request builds by at most RAMP_RATE per second and falls back toward 0 at once
 
+From a 58 mph set speed the car's gas does not follow this request once it is at the set speed (bosch_dwl.HighwayThrottle holds
+its own). It is then what tells the car that nothing but cruise is asking (anything deeper is a real slowdown and brakes), the
+over-speed trim, the way up to a set speed, and the limit on the load near the band bottom.
+
 get_cruise_accel uses the returned value as its accel target (gain 1), so these values are m/s^2 targets; its own clip
 and jerk limit still apply after them.
 

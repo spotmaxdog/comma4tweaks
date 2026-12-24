@@ -135,7 +135,9 @@ def test_load_glide_hysteresis():
 
 
 def test_highway_glide_back_down():
-  v_set = 60 * MPH
+  # only under 58 mph set, where the band is too narrow for the hold (owner 2026-12-24: from there a steady foot, the speed
+  # drifts and the car glides only near the over-speed brake point: test_highway_throttle.py)
+  v_set = 57 * MPH
   d = DriveWithLoad(DT)
   # 2 mph over on a flat road: glide back to the set speed instead of holding the extra speed with load
   assert _run(d, 5, 0.0, v_set + 2 * MPH, v_set)[0] == 0.0 and d.mode == MODE_GLIDE

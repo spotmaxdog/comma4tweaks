@@ -14,15 +14,16 @@ While the lead drives steadily the foot stays still here:
 It never requests or delays a brake: the caller (bosch_longitudinal) runs the source's band first, with that source's own brake
 threshold, and asks for a held gas only when that band is not braking. No lead, or a missing or stale one, is no hold.
 Simulation of that drive through the real planner and controller only (numpy MPC, fitted car model); never driven."""
+import math
+
 import numpy as np
 
-from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, MPH
+from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, MPH
 
-# Gas that holds the speed on a flat road (m/s, gas units). Two fits of the same drive: 84 / 99 / 114 / 130 / 147 at 22 / 26 / 29 / 32 /
-# 35 m/s from a car model, 95 / 116 / 138 at 29 / 32 / 35 from 20 s windows. The lower one: too little gas only opens the gap.
-# The car had held 90-160 for only 34 s of that drive, so the table is interpolated, not observed.
-HOLD_GAS_BP = [20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 40.0]
-HOLD_GAS_V = [62.0, 70.0, 82.0, 96.0, 115.0, 137.0, 170.0]
+# The gas that holds the speed on a flat road is the open road's table (bosch_dwl.HOLD_GAS_V, from a car model) less this: a second
+# fit of the same drive, from 20 s windows, was 10-19 units lower (95 / 116 / 138 at 29 / 32 / 35 m/s), and behind a lead too little gas
+# only opens the gap. The car had held 90-160 for only 34 s of that drive, so both are interpolated, not observed.
+LEAD_GAS_LESS = 15.0
 GAS_PER_ACCEL = 455.0  # gas units per m/s^2 (same fit, gas 60-240)
 GAS_PER_HILL = 380.0   # and per m/s^2 of hill term: the fit felt 0.84 of the pitch's grade; 1 % is about 37 units
 HOLD_GAS_MAX = 1600.0  # end of the gas lookup
@@ -111,17 +112,21 @@ class LeadHold:
     self.v_lead = self._low_pass(self.v_lead, lead.v_lead, HOLD_LEAD_TAU)
 
   def _gas(self, accel: float, v_ego: float) -> float:
-    gas = np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V) + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
+    gas = np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V) - LEAD_GAS_LESS + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
     gas -= self.cap_share * max(gas - self.cap_gas, 0.0)
     return float(np.clip(gas, GLIDE_GAS, HOLD_GAS_MAX))
 
   def _ramped(self, gas: float, last_gas: float, rise: float = HOLD_GAS_RISE) -> float:
+    last_gas = max(0.0, last_gas)  # in this order a NaN is dropped, not passed on for ever
     return float(np.clip(gas, last_gas - GLIDE_GAS_RAMP * self.dt, last_gas + rise * self.dt))
 
   def update(self, plan_accel: float, v_ego: float, v_set: float, hill: float, lead: FollowLead | None, last_gas: float,
              cap_gas: float = HOLD_GAS_MAX) -> float | None:
     """The gas for this frame, or None: the source's own path drives. plan_accel: the planner's request; hill: the hill term
     (m/s^2, uphill positive); last_gas: the gas of the last frame, which this one starts from; cap_gas: the gas at the load cap."""
+    if not math.isfinite(plan_accel + v_ego + v_set + hill):
+      self.reset()  # one bad number must not stay in the filters
+      return None
     self.hill = self._low_pass(self.hill, hill, HOLD_HILL_TAU)
     self.plan = self._low_pass(self.plan, plan_accel, HOLD_PLAN_TAU)
     if lead is None or v_ego < HOLD_MIN_SPEED:

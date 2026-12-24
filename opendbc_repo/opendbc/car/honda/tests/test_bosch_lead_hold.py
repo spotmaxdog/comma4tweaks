@@ -3,9 +3,10 @@ import math
 
 import pytest
 
-from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS
-from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_BP, HOLD_GAS_RISE, HOLD_GAS_V, HOLD_MIN_SPEED, HOLD_SLEW,
-                                               HOLD_STILL, FollowLead, LeadHold, cap_share)
+from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS
+from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_RISE, HOLD_MIN_SPEED, HOLD_SLEW, HOLD_STILL, LEAD_GAS_LESS,
+                                               FollowLead, LeadHold, cap_share)
+from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.honda.tests.test_bosch_lead_follow import DT, accord, frame
 
 V = 30.0
@@ -43,7 +44,7 @@ def held(source="lead0", accel=0.05, **kw):
 
 
 def flat_gas(v=V):
-  return sum(HOLD_GAS_V[i] + (v - HOLD_GAS_BP[i]) / (HOLD_GAS_BP[i + 1] - HOLD_GAS_BP[i]) * (HOLD_GAS_V[i + 1] - HOLD_GAS_V[i])
+  return -LEAD_GAS_LESS + sum(HOLD_GAS_V[i] + (v - HOLD_GAS_BP[i]) / (HOLD_GAS_BP[i + 1] - HOLD_GAS_BP[i]) * (HOLD_GAS_V[i + 1] - HOLD_GAS_V[i])
              for i in range(len(HOLD_GAS_BP) - 1) if HOLD_GAS_BP[i] <= v < HOLD_GAS_BP[i + 1])
 
 
@@ -55,7 +56,8 @@ def test_a_steady_lead_gets_one_gas_near_the_one_that_holds_the_speed(source):
   for accel in (0.0, 0.1, -0.05, 0.15, -0.04, 0.02) * 10:  # plan noise that crossed the coast band's thresholds before
     accel_cmd, sent, force, braking = drive(lon, accel, s=0.2)
     assert sent == pytest.approx(gas, abs=1.0) and not braking and force > lon.params.BOSCH_GAS_LOOKUP_BP[0]
-    assert accel_cmd == pytest.approx(accel, abs=0.03)  # ACCEL_COMMAND stays the plan's
+    # ACCEL_COMMAND belongs to the gas, not to the plan, as for every gas Drive with Load sends
+    assert accel_cmd == pytest.approx(force - lon.bosch_wind_factor * get_honda_bosch_wind_brake_mps2(V), abs=1e-6)
 
 
 def test_the_same_foot_through_a_change_of_plan_source():
@@ -208,7 +210,8 @@ def test_the_learners_are_frozen_while_holding():
 def test_only_under_drive_with_load_and_only_behind_a_lead_plan():
   for lon in (car(dwl=False), car("cruise"), car("cruise_stop"), car(None)):
     drive(lon, 0.05, s=5.0)
-    assert lon.dwl_mode != MODE_HOLD
+    assert not lon.lead_hold.holding and lon.lead_hold.v_lead is None
+    assert lon.dwl_mode != MODE_HOLD or lon.dwl.gas is not None  # the open road's own hold (test_highway_throttle.py)
   lon = held()
   lon.set_dwl(False)
   drive(lon, 0.05)

@@ -4,13 +4,16 @@ the plan wants less.
 Forces here are net powertrain forces in m/s^2, the gas_pedal_force of bosch_longitudinal.py: planner accel plus road
 load (grade + wind). At 0 the powertrain neither drives nor brakes. The mode returns a force target that goes
 through the normal gas lookup, except GLIDE, which sends the fixed GLIDE_GAS (about zero motor torque: the lookup's own
-force 0 still pushes on the Accord hybrid).
+force 0 still pushes on the Accord hybrid), and HOLD, which sends its own gas.
 
   LOAD     clip(plan, 0, cap): the engine stays at or under its efficient load (the seek included)
   GLIDE    0 when the plan wants less than zero load (downhill, easing behind a lead): no engine load, no regen
-  RECOVER  the plan uncapped, from below the band until the speed is within RECOVER_END_TOL of the set speed. On the
-           highway LOAD first rises to just under the declutch point as the speed nears the band bottom, and a car that
-           fell out of the band pushes past that load gradually, no further than it needs (RecoverGate)
+  RECOVER  the plan uncapped, from below the band until the speed is within RECOVER_END_TOL of the set speed
+  HOLD     highway (set speeds from 58 mph), once at the set speed: one slowly moving gas the plan does not steer
+           (HighwayThrottle). It rises to just under the declutch point as the speed nears the band bottom, and past it
+           (RECOVER) gradually, no further than it needs, once the car fell out of the band. LOAD / GLIDE / RECOVER are
+           there only the way up to a set speed (engaging, a raised set speed, after slower traffic). Under a ceiling
+           below the set speed (a speed limit, a curve) its gas fades to the glide gas as the plan asks less (ceiling_ease)
 Under the set speed the planner also asks a small seek back toward it (SEEK_GAIN, SEEK_MAX); LOAD clips it at the cap,
 so the car seeks the set speed up to the lockup (declutch) load and holds that load from there.
   PASS     the plan unchanged, brakes allowed: a real slowdown past the brake threshold (lead, curve, speed limit),
@@ -25,15 +28,15 @@ load. On the highway:
   - the cap is dwl_fraction(v) of the declutch force at this speed (85 % to 70 mph, 95 % from 75 mph, where drag leaves
     little headroom), which DeclutchLearner learns from the car's own
     kickdowns out of lockup (engine rpm leaving the locked ratio upward under load) and from lockup holding under load
-  - over the set speed by HIGHWAY_GLIDE_ABOVE the car glides back down instead of holding the extra speed with load
+  - once there, the gas holds still and the speed drifts; the car glides only near the over-speed brake point
   - the over-speed hold starts just past the band top (HIGHWAY_OVERSPEED_MARGIN) and the planner's ask there is small, so
     it is pedal-up regen and light brake requests (regen-only below about -0.5 m/s^2 on route 00000005--252bea28c6)
 Safety: the mode reshapes only a plan the cruise candidate made (BoschLongitudinal passes active=False for any other plan
 source: a lead, the e2e model, a stop, or an unknown or stale source), so every non-cruise plan takes the stock gas/brake
 path unchanged, brake hold included (behind a radar lead over 20 m/s bosch_lead_hold.py sends the gas of a lead or e2e plan
 that is not braking). Within cruise plans, any slowdown deeper than the dead zone's own ask (a ceiling the
-dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide, and the driver's pedals
-end the mode.
+dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide (on the highway the gas fades
+to it), and the driver's pedals end the mode.
 """
 from dataclasses import dataclass, replace
 
@@ -123,20 +126,49 @@ RECOVER_END_TOL = 0.5 * MPH
 # Highway edge load (owner 2026-12-23): "go up to the threshold of engine decoupling, hold that, determine if acceleration is
 # happening, and if that does not happen, then push past into the less efficient mode", the push at 5 mph under and gradual.
 # The edge is tried inside the band: between these fractions of the way down to its bottom (2 to 3.5 mph under for a 5 mph
-# band) LOAD's cap rises to the edge and the planner asks enough to reach it (edge_request: a headwind is in no force here,
+# band) the gas rises to the edge and the planner asks enough to reach it (edge_request: a headwind is in no force here,
 # so a plan built on the grade alone would hold well short of it). Still falling out of the band is the proof that the edge
-# was not enough; RecoverGate then adds the push. Accelerating up to a set speed (engaging, a raised set speed, after slower
+# was not enough; the push comes on top. Accelerating up to a set speed (engaging, a raised set speed, after slower
 # traffic) is a plain RECOVER, never held back.
 EDGE_LOAD_FRACTION = 0.95      # of the learned declutch force: closer than LOAD's cap, still under it
 EDGE_BAND_FRACTIONS = (0.4, 0.7)
-EDGE_MIN_BAND = 3.0 * MPH      # narrower bands (set speeds under 58 mph) have no room for it: the fractions would be a step
+EDGE_MIN_BAND = 2.5 * MPH      # narrower bands (set speeds displayed under 58 mph) have no room for it: the fractions would be a step.
+                               # Nor for the hold below, which would fall out of them again and again: LOAD / GLIDE stay there
 EDGE_REQUEST = 0.6             # m/s^2, above any edge: the car side clips it there
 EDGE_MIN_ACCEL = MPH / 5.0     # m/s^2 (0.089): 1 mph every 5 s (owner)
 PUSH_RATE = 0.10               # m/s^2 per s the push past the edge grows or shrinks by
 PUSH_RELEASE_RATE = 0.20       # m/s^2 per s what is left of the push goes away by once it is over, not a step off the gas
-PUSH_END_FRACTION = 0.4        # of the band under the set speed (2 mph for a 5 mph band): the push is over, LOAD takes it from there
+PUSH_END_FRACTION = 0.4        # of the band under the set speed (2 mph for a 5 mph band): the push is over, the hold takes it from there
 PUSH_ACCEL_TAU = 1.0           # s, the speed trend the push is decided on (aEgo alone is too noisy for 0.09 m/s^2)
-EDGE_MEMORY_S = 3.0            # a cruise plan interrupted for less than this (one-frame source flips) is the same recover
+EDGE_MEMORY_S = 3.0            # a cruise plan interrupted for less than this (one-frame source flips) is the same episode ...
+SLOWED_TOL = 0.5 * MPH         # ... unless a lead, a curve or the model took more speed off than this: the way back is a new way up
+
+# Highway hold (owner 2026-12-24: a steady foot, the speed may drift). LOAD could not send less than gas ~145 (the lookup's
+# force 0) and GLIDE sends 20, while a flat road needs 103 / 126 / 152 at 60 / 70 / 80 mph: the car pulsed between them ~9
+# times a minute. The hold owns the gas itself, in GAS_COMMAND units, so nothing in between is out of reach:
+#   gas = HOLD_GAS(set speed) + trim + CENTER_GAIN * speed error + GRADE_GAS * grade
+# All numbers are fitted to one drive (2026-12-22) and SIMULATED ONLY, never driven (drive-analysis/cruise-study/REPORT.md).
+# The gas that holds a speed on a flat road (car model); trim learns the rest. bosch_lead_hold.py uses it too, from 20 m/s
+HOLD_GAS_BP = [20.0, 22.0, 24.6, 26.8, 31.3, 35.8, 40.2]     # m/s (45, 49, 55, 60, 70, 80, 90 mph)
+HOLD_GAS_V = [77.0, 84.0, 93.0, 103.0, 126.0, 152.0, 184.0]
+CENTER_GAIN = 11.4             # gas per m/s (5 per mph): closes a speed error in ~40 s at 0.0022 m/s^2 per unit
+CENTER_FIRM = 3.0              # over the set speed the centering firms up to this many times ...
+CENTER_FIRM_BP = [1.6 * MPH, 4.0 * MPH]  # ... between these. Under it the edge load does that job
+TRIM_TAU = 60.0                # s in which trim takes over what the centering (and on a flat road the edge load) is holding
+TRIM_RANGE = (-60.0, 90.0)     # gas; +90 is about a 22 mph headwind at 85 mph
+TRIM_MAX_GRADE = 0.1           # m/s^2 (1 %): steeper, the edge load is there for the hill and leaves with it, so trim must not
+GRADE_GAS = 153.0              # gas per m/s^2 of grade: 40 % of what a hill takes (15 per 1 %), the speed gives for the rest
+GRADE_TAU = 5.0                # s
+HOLD_SPEED_TAU = 0.4           # s
+CEILING_TOL = 0.02             # m/s^2 a plan may ask under the dead zone's own ask and still be plain cruise (ceiling_ease)
+HOLD_DEAD_GAS = 10.0           # still foot: the gas stays put until it is this far off, then moves until within HOLD_DONE_GAS
+                               # (both go to nothing over the last quarter of the edge load: 10 units short of it can lose the hill)
+HOLD_DONE_GAS = 2.0
+HOLD_GAS_RATE = 25.0           # units/s; up to GLIDE_GAS_RAMP as the edge load comes in, and while taking over from another path
+EDGE_RELEASE_RATE = 0.25       # per s the edge load's share goes away by: 4 s from all of it to none
+HIGH_GLIDE_SPAN = 2.0 * MPH    # GLIDE_GAS from this far under the over-speed brake point, until twice as far under it
+                               # (and from HIGHWAY_GLIDE_ABOVE down to a set speed that was lowered)
+HIGH_GLIDE_RATE = 50.0         # units/s
 
 
 def edge_load_applies(band: Band) -> bool:
@@ -153,6 +185,17 @@ def edge_request(speed_error: float, band: Band) -> float:
     return 0.0
   seek = min(SEEK_MAX, SEEK_GAIN * EDGE_BAND_FRACTIONS[0] * band.below)
   return float(np.interp(depth, EDGE_BAND_FRACTIONS, (seek, EDGE_REQUEST)))
+
+
+def ceiling_ease(plan_accel: float | None, own: float, road: float) -> float:
+  """How much of its gas the highway hold keeps, 1 .. 0. own (deadband_cruise_request) is the least a plain cruise plan asks, on the
+  road to within 0.014 m/s^2; a plan under it is a ceiling below the set speed (a speed limit, a curve). Its gas fades with
+  that plan to the glide gas: at CRUISE_TRIM_TOL under zero, and never later than where the brake would start (road: hill and
+  wind force). So the car settles at the ceiling on a steady gas, and has let go of it before a brake."""
+  if plan_accel is None:
+    return 0.0
+  brake = min(own - CRUISE_TRIM_TOL, OVERSPEED_GLIDE_FORCE - road)
+  return float(np.interp(plan_accel, (max(min(own, 0.0) - CRUISE_TRIM_TOL, brake), own - CEILING_TOL), (0.0, 1.0)))
 
 
 def deadband_cruise_request(speed_error: float, band: Band) -> float:
@@ -289,8 +332,8 @@ KICK_REPEAT_S = 2.0
 HOLD_CONFIRM_S = 0.5
 DECLUTCH_VERSION = 2       # version 1 maps (four bins to 76 mph) are refused: the prior is used instead
 
-MODE_PASS, MODE_LOAD, MODE_GLIDE, MODE_RECOVER = "pass", "load", "glide", "recover"
-MODE_HOLD = "hold"  # steady throttle behind a lead (bosch_lead_hold.py); never set by DriveWithLoad itself
+# HOLD: HighwayThrottle's gas, and BoschLongitudinal's name for the steady throttle behind a lead (bosch_lead_hold.py) too
+MODE_PASS, MODE_LOAD, MODE_GLIDE, MODE_RECOVER, MODE_HOLD = "pass", "load", "glide", "recover", "hold"
 
 
 def lockup_state(engine_rpm: float | None, v_ego: float) -> str:
@@ -418,51 +461,117 @@ def load_cap(v_ego: float, band: Band, road_load: float | None = None, declutch:
   return float(max(dwl_fraction(v_ego) * declutch, road_load + HIGHWAY_CAP_MIN_HEADROOM))
 
 
-class RecoverGate:
-  """After falling out of the band: the edge load plus a push that grows only while the car is not gaining EDGE_MIN_ACCEL,
-  holds while it is, and shrinks again once the edge load would gain that by itself."""
+class HighwayThrottle:
+  """The cruise gas on the highway once the car is at its set speed: one foot that moves slowly, with one lever (`edge_share`)
+  that raises it to the edge load as the speed nears the band bottom, and the push past that load after falling out of the
+  band. It only ever decides gas: every brake decision is made before it, on the plan. Its position is the gas last sent."""
   def __init__(self, dt: float):
     self.dt = dt
+    self.trim = 0.0            # gas this car, wind and road need over HOLD_GAS; kept between episodes
     self.clear()
 
   def clear(self):
-    self.v_set = None        # the set speed the band memory belongs to
-    self.in_band = False     # the last cruise frame was inside the band
-    self.fell_out = False    # this recover began by falling out of the band
-    self.push = 0.0          # m/s^2 past the edge load
-    self.v_slow = None       # speed through PUSH_ACCEL_TAU: v_ego less this, over the tau, is the trend
+    self.v_set = None          # the set speed this episode belongs to
+    self.approach = False      # still on the way up to the set speed: the plan drives
+    self.fell_out = False      # the hold itself lost the band bottom (a hill, a headwind), until PUSH_END_FRACTION
+    self.slowed = 0.0          # m/s other plans asked off lately
+    self.push = 0.0            # m/s^2 past the edge load
+    self.edge_share = 0.0      # 0: the hold alone .. 1: the edge load (plus the push)
+    self.glide_until = None    # m/s over the set speed at which the glide in progress ends
+    self.taking_over = True    # another path sent the last gas: from there at GLIDE_GAS_RAMP
+    self.moving = True         # still-foot hysteresis
     self.idle_s = 0.0
+    self.v_slow = None         # speed through PUSH_ACCEL_TAU: v_ego less this, over the tau, is the trend
+    self.v_hold = self.hill = 0.0  # speed and grade the hold sees, set on the first frame
 
-  def idle(self):
-    """A frame the cruise logic does not own: remembered for EDGE_MEMORY_S."""
+  def idle(self, plan_accel: float | None = None, same_episode: bool = False):
+    """A frame another path drives, asking plan_accel. The episode is remembered for EDGE_MEMORY_S, or as long as it lasts
+    (same_episode: the over-speed brake)."""
+    self.taking_over = self.moving = True
     self.idle_s += self.dt
-    if self.idle_s > EDGE_MEMORY_S:
+    self.slowed += max(0.0, -(plan_accel or 0.0)) * self.dt
+    if self.slowed > SLOWED_TOL:
+      self.approach, self.fell_out, self.slowed = True, False, 0.0
+    if self.idle_s > EDGE_MEMORY_S and not same_episode:
       self.clear()
 
-  def update(self, plan_force: float, edge: float, v_ego: float, v_set: float, band: Band, recovering: bool) -> float:
-    """The recover force for this frame, never above plan_force."""
-    if self.v_set is None or abs(v_set - self.v_set) > 0.1:
-      self.clear()           # a new set speed is a new climb up to it
+  def same_set(self, v_set: float) -> bool:
+    return self.v_set is not None and abs(v_set - self.v_set) <= 0.1
+
+  def update(self, plan_force: float, v_ego: float, v_set: float, band: Band, cap: float, edge: float, hill: float,
+             last_gas: float, gas_of, ease: float = 1.0) -> float | None:
+    """The gas for this frame, or None while the plan drives an approach to the set speed. cap, edge: net forces;
+    gas_of: the gas lookup for a net force; last_gas: the gas sent on the last frame, whoever sent it; ease: ceiling_ease."""
+    dt, short, top = self.dt, v_set - v_ego, gas_of(cap)
+    if not self.same_set(v_set):
+      self.clear()             # a new set speed is a new way up (or down) to it
       self.v_set = v_set
-    if self.v_slow is None or self.idle_s > 0.0:
-      self.v_slow = v_ego    # no trend across frames that were not ours
+      self.approach = short > RECOVER_END_TOL
+      self.glide_until = 0.0 if -short > HIGHWAY_GLIDE_ABOVE else None
+    if self.v_slow is None or self.idle_s > PUSH_ACCEL_TAU / 2:
+      self.v_slow = self.v_hold = v_ego  # no trend across a gap (a one-frame source flip is not one)
+      self.hill = hill
     self.idle_s = 0.0
+    self.slowed *= 1.0 - dt / EDGE_MEMORY_S
     accel = (v_ego - self.v_slow) / PUSH_ACCEL_TAU
-    self.v_slow += accel * self.dt
-    if not recovering:
-      self.in_band = v_ego - v_set >= -band.below
+    self.v_slow += accel * dt
+    self.v_hold += (v_ego - self.v_hold) * dt / HOLD_SPEED_TAU
+    self.hill += (hill - self.hill) * dt / GRADE_TAU
+    error = v_set - self.v_hold
+
+    # out of the band: a car this hold let go gets the edge load and the push, one still on its way up the plan
+    in_band = short <= band.below
+    if not in_band:
+      self.fell_out = not self.approach
+    elif short <= PUSH_END_FRACTION * band.below:
       self.fell_out = False
-      self.push = max(self.push - PUSH_RELEASE_RATE * self.dt, 0.0)
-      return plan_force
-    if self.in_band:
-      self.in_band, self.fell_out = False, True
     if not self.fell_out:
-      return plan_force
-    if accel < EDGE_MIN_ACCEL:
-      self.push = min(self.push + PUSH_RATE * self.dt, max(plan_force - edge, 0.0))
+      self.push = max(self.push - PUSH_RELEASE_RATE * dt, 0.0)
+    elif accel < EDGE_MIN_ACCEL:
+      self.push = min(self.push + PUSH_RATE * dt, max(plan_force - edge, 0.0))
     elif accel - self.push >= EDGE_MIN_ACCEL:
-      self.push = max(self.push - PUSH_RATE * self.dt, 0.0)
-    return min(plan_force, edge + self.push)
+      self.push = max(self.push - PUSH_RATE * dt, 0.0)  # the edge load would gain that by itself
+    near = 1.0 if self.fell_out else float(np.interp(error / band.below, EDGE_BAND_FRACTIONS, (0.0, 1.0)))
+    self.edge_share = 0.0 if self.approach else max(near, self.edge_share - EDGE_RELEASE_RATE * dt)
+
+    # over the set speed: a glide just under the over-speed brake point, and down to a set speed that was lowered
+    brake_at = band.above + band.overspeed_margin
+    if self.glide_until is None and -short > brake_at - HIGH_GLIDE_SPAN:
+      self.glide_until = brake_at - 2.0 * HIGH_GLIDE_SPAN
+    elif self.glide_until is not None and -short <= self.glide_until:
+      self.glide_until = None
+    gliding = self.glide_until is not None
+
+    # what the foot wants: the hold, raised to the edge load by its share
+    center = CENTER_GAIN * error * float(np.interp(-error, CENTER_FIRM_BP, (1.0, CENTER_FIRM)))
+    want = float(np.interp(v_set, HOLD_GAS_BP, HOLD_GAS_V)) + self.trim + center + GRADE_GAS * self.hill
+    want = GLIDE_GAS if gliding else float(np.clip(want, GLIDE_GAS, top))
+    lift = self.edge_share * max(gas_of(min(plan_force, edge + self.push)) - want, 0.0)
+
+    if short <= RECOVER_END_TOL or in_band and ease == 1.0 and (plan_force <= 0.0 or gas_of(min(plan_force, cap)) <= want):
+      self.approach = False    # there, or the hold asks as much as the plan
+    if in_band and not gliding and ease == 1.0:
+      rate = (center + (lift if self.hill < TRIM_MAX_GRADE else 0.0)) / TRIM_TAU
+      if GLIDE_GAS < want < top or (rate > 0.0) == (want <= GLIDE_GAS):  # not further into a limit
+        self.trim = float(np.clip(self.trim + rate * dt, *TRIM_RANGE))
+    if self.approach:
+      if ease == 1.0:
+        self.taking_over = self.moving = True
+        return None
+      # held up by a ceiling: the plan's own load (under LOAD's cap in the band, RECOVER's below it), eased
+      want, lift = max(gas_of(max(min(plan_force, cap) if in_band else plan_force, 0.0)), GLIDE_GAS), 0.0
+
+    gas = max(GLIDE_GAS, last_gas)  # in this order a NaN is dropped, not passed on for ever
+    miss = GLIDE_GAS + ease * (want + lift - GLIDE_GAS) - gas
+    share = self.edge_share if ease == 1.0 else 0.0  # under a ceiling a slow foot in the edge zone too
+    still = 0.0 if gliding else min(4.0 * (1.0 - share), 1.0)
+    self.moving = abs(miss) > still * (HOLD_DONE_GAS if self.moving else HOLD_DEAD_GAS)
+    self.taking_over = self.taking_over and self.moving
+    if not self.moving:
+      return gas
+    up = GLIDE_GAS_RAMP if self.taking_over else HOLD_GAS_RATE + share * (GLIDE_GAS_RAMP - HOLD_GAS_RATE)
+    down = GLIDE_GAS_RAMP if ease < 1.0 else HIGH_GLIDE_RATE if gliding else up
+    return gas + float(np.clip(miss, -down * dt, up * dt))
 
 
 class DriveWithLoad:
@@ -470,13 +579,14 @@ class DriveWithLoad:
     self.dt = dt
     self.profile = profile
     self.declutch = DeclutchLearner(dt)
-    self.recover_gate = RecoverGate(dt)
+    self.throttle = HighwayThrottle(dt)
     self.band = CITY_BAND
     self.cap = CITY_LOAD_CAP
     self.reset()
 
   def reset(self):
     self.mode = MODE_PASS
+    self.gas = None          # the gas HighwayThrottle sends this frame; None: the force target goes through the lookup
     self.recovering = False
     self.braking = False
     self.hold_braking = False
@@ -488,28 +598,40 @@ class DriveWithLoad:
 
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
              raw_plan_force: float | None = None, plan_accel: float | None = None,
-             road_load: float | None = None, engine_rpm: float | None = None) -> tuple[float, bool]:
+             road_load: float | None = None, engine_rpm: float | None = None, hill: float = 0.0, last_gas: float = 0.0,
+             gas_of=None, resuming: bool = False) -> tuple[float, bool]:
     """(force target, brakes allowed). active: long control on and no driver pedal. plan_accel: the planner's own
     accel request; without it no decel counts as the cruise trim (brakes on the plan alone, the safe side).
     raw_plan_force: the planner's force before brake-onset shaping; the brake decision uses the deeper of the two, so
     shaping that softens a lead's brake request can never hold the car in a glide. road_load feeds the highway cap
     (without it the city cap applies); engine_rpm is unused here: the declutch learner observes the commanded force
-    after the gas ramps through observe_commanded()."""
+    after the gas ramps through observe_commanded(). hill, last_gas, gas_of: for HighwayThrottle, whose gas is left in
+    self.gas (without gas_of it is off). resuming: an inactive frame, but only because the plan has not been cruise for
+    long enough yet: the brakes are stock, and a hold it interrupted keeps the gas."""
+    self.gas = None
     brake_force = plan_force if raw_plan_force is None else min(plan_force, raw_plan_force)
     self.band = band = band_for(v_set, self.profile)
     self.cap = load_cap(v_ego, band, road_load, self.declutch.estimate(v_ego))
-    if not (active and long_state == LongCtrlState.pid and v_ego >= MIN_SPEED and v_set > 0.0):
-      self.reset()
-      self.recover_gate.idle()
-      return plan_force, True
-
     speed_error = v_ego - v_set
-    overspeed = speed_error > band.above + band.overspeed_margin
     # cruise_only: the plan is no more than the dead zone's own cruise ask (0 in the band, the gentle over-band trim
     # above it, the recover push below it). Anything deeper is a real slowdown (a lead, a curve, a speed limit, or the
     # stock trim with the dead zone off under a ceiling), and real slowdowns are decided on the plan's accel, not on the
     # net force: a lead asking -0.6 at 70 mph is only force -0.33, which the old -0.45 force threshold glided.
-    cruise_only = plan_accel is not None and plan_accel >= deadband_cruise_request(speed_error, band) - CRUISE_TRIM_TOL
+    own = deadband_cruise_request(speed_error, band)
+    cruise_only = plan_accel is not None and plan_accel >= own - CRUISE_TRIM_TOL
+    ease = ceiling_ease(plan_accel, own, brake_force - (plan_accel or 0.0))
+    in_range = long_state == LongCtrlState.pid and v_ego >= MIN_SPEED and v_set > 0.0
+    can_hold = in_range and ease > 0.0 and edge_load_applies(band) and road_load is not None and gas_of is not None
+    edge = max(EDGE_LOAD_FRACTION * self.declutch.estimate(v_ego), self.cap)
+    if not (active and in_range):
+      self.reset()
+      if resuming and can_hold and self.throttle.same_set(v_set):
+        self.gas = self.throttle.update(plan_force, v_ego, v_set, band, self.cap, edge, hill, last_gas, gas_of, ease)
+      else:
+        self.throttle.idle(plan_accel)
+      return plan_force, True
+
+    overspeed = speed_error > band.above + band.overspeed_margin
     real_decel = not cruise_only and brake_force < 0.0
     self.fast_glide = False
     if overspeed or (real_decel and brake_force < OVERSPEED_GLIDE_FORCE):
@@ -520,6 +642,7 @@ class DriveWithLoad:
       self.braking = False
       self.hold_braking = False
     if self.braking:
+      self.throttle.idle(None if cruise_only else plan_accel, same_episode=cruise_only)
       self.recovering, self.gliding_down = False, False
       # brake/glide hysteresis on the deeper (unshaped) ask: brakes under OVERSPEED_GLIDE_FORCE, zero-torque glide again
       # only above OVERSPEED_GLIDE_RESUME. A force between them never goes through the gas lookup (force -0.1 is gas
@@ -540,6 +663,16 @@ class DriveWithLoad:
       self.mode = MODE_PASS
       return min(plan_force, brake_force, OVERSPEED_GLIDE_FORCE - 0.01), True
 
+    if can_hold:
+      self.gas = self.throttle.update(plan_force, v_ego, v_set, band, self.cap, edge, hill, last_gas, gas_of, ease)
+    else:
+      self.throttle.idle(plan_accel)  # a real slowdown, if a gentle one: the plan drives again on this frame
+    if self.gas is not None:
+      self.recovering = self.gliding_down = self.gliding = False
+      # past the edge a kickdown is expected and its force says nothing about the declutch point
+      self.mode = MODE_RECOVER if self.throttle.push > 0.0 else MODE_HOLD
+      return plan_force, False
+
     if real_decel:
       # a slowdown gentler than the brake: zero torque at once (no ramp from the cruise gas), never a push
       self.recovering, self.gliding_down = False, False
@@ -548,21 +681,12 @@ class DriveWithLoad:
 
     if speed_error < -band.below:
       self.recovering = True
-    elif speed_error >= -(PUSH_END_FRACTION * band.below if self.recover_gate.fell_out else RECOVER_END_TOL):
+    elif speed_error >= -RECOVER_END_TOL:
       self.recovering = False
-    load_max = edge = self.cap
-    recover_force = plan_force
-    if edge_load_applies(band) and road_load is not None:
-      edge = max(EDGE_LOAD_FRACTION * self.declutch.estimate(v_ego), self.cap)
-      load_max = float(np.interp(-speed_error / band.below, EDGE_BAND_FRACTIONS, (self.cap, edge)))
-      recover_force = self.recover_gate.update(plan_force, edge, v_ego, v_set, band, self.recovering)
-      load_max += self.recover_gate.push
     if self.recovering:
       self.gliding_down = False
-      # at the edge it is a load: ramped like one, and a kickdown there teaches the declutch learner. Past it a kickdown is
-      # expected and its force says nothing about the declutch point
-      self.mode = MODE_LOAD if recover_force < plan_force and self.recover_gate.push <= 0.0 else MODE_RECOVER
-      return recover_force, False
+      self.mode = MODE_RECOVER
+      return plan_force, False
 
     # highway: over the set speed by glide_above, glide back down to it rather than hold the extra speed with load
     if band.glide_above is not None:
@@ -576,7 +700,10 @@ class DriveWithLoad:
     if self.gliding or self.gliding_down:
       self.mode = MODE_GLIDE
       return 0.0, False
-    self.mode = MODE_LOAD if load_max <= edge else MODE_RECOVER  # the tail of a push teaches the learner nothing either
+    self.mode = MODE_LOAD
+    load_max = self.cap
+    if edge_load_applies(band) and road_load is not None:
+      load_max = float(np.interp(-speed_error / band.below, EDGE_BAND_FRACTIONS, (self.cap, edge)))
     return float(np.clip(plan_force, 0.0, load_max)), False
 
   def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool,
@@ -606,5 +733,5 @@ class DriveWithLoad:
                         road_load: float | None = None):
     """The net force the car actually commanded this frame (after the gas ramps), for the declutch learner. active:
     Drive with Load drives this plan (the same condition update() got): stock lead/e2e frames teach nothing."""
-    at_cap = self.mode == MODE_LOAD and force >= 0.95 * self.cap
+    at_cap = self.mode in (MODE_LOAD, MODE_HOLD) and force >= 0.95 * self.cap
     self.declutch.observe(force, v_ego, engine_rpm, active and self.mode != MODE_PASS, road_load, at_cap)

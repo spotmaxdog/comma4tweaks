@@ -75,6 +75,24 @@ def test_bad_inputs_give_no_candidate():
   assert port.candidate(plan(), None, speed=5.0, prev_accel=0.0, dt=DT) is None
 
 
+def test_sign_approach_uses_its_own_target():
+  # upstream StarPilot 7.1.3: a sign stop on the model path has no ceiling and no room, only model_sign_accel
+  sign = {'speed_ceiling_mps': None, 'obstacle_m': None}
+  assert port.candidate(plan(model_sign_accel=-0.8, **sign), None, speed=8.0, prev_accel=0.0, dt=DT) == -0.8
+  assert port.candidate(plan(model_sign_accel=-9.0, **sign), None, speed=8.0, prev_accel=0.0, dt=DT) == port.MIN_ACCEL
+  assert port.candidate(plan(model_sign_accel=0.0, **sign), None, speed=8.0, prev_accel=0.0, dt=DT) is None  # never caps the gas
+  assert port.candidate(plan(model_sign_accel=0.0, should_stop=True, **sign), None, speed=0.4, prev_accel=0.0, dt=DT) == 0.0
+  assert port.candidate(plan(model_sign_accel=float('nan'), **sign), None, speed=8.0, prev_accel=0.0, dt=DT) is None
+  assert port.candidate(plan(model_sign_accel=-0.8, forcing=False, **sign), None, speed=8.0, prev_accel=0.0, dt=DT) is None
+
+
+def test_a_real_sign_approach_brakes_through_the_port():
+  from openpilot.starpilot.longitudinal.enhanced_stop import StopPlan
+  approach = StopPlan(model_ns=100, forcing=True, tracked_distance_m=20.0, model_sign_accel=-0.7)
+  assert port.accepted(approach, model_ns=100, reset_state=False, gas=False, brake=False, force_decel=False) is approach
+  assert port.candidate(approach, None, speed=6.0, prev_accel=-0.5, dt=DT) == -0.7
+
+
 def test_plan_rejects_match_the_starpilot_planner():
   ok: dict[str, Any] = {'model_ns': 100, 'reset_state': False, 'gas': False, 'brake': False, 'force_decel': False}
   p = plan()

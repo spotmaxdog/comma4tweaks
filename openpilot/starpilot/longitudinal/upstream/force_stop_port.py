@@ -50,6 +50,12 @@ def accepted(plan, *, model_ns: int, reset_state: bool, gas: bool, brake: bool, 
 
 
 def candidate(plan, room: float | None, *, speed: float, prev_accel: float, dt: float) -> float | None:
+  sign_accel = getattr(plan, 'model_sign_accel', None)
+  if plan is not None and plan.forcing and sign_accel is not None:
+    # A sign approach (EnhancedStop._waypoint_stop) carries its own jerk-limited target and neither ceiling nor room; the
+    # StarPilot planner takes the same number. Without this the approach asked for nothing here until should_stop.
+    accel = max(MIN_ACCEL, float(sign_accel)) if math.isfinite(sign_accel) else 0.0
+    return min(accel, 0.0) if accel < 0.0 or plan.should_stop else None
   if plan is None or not plan.forcing or plan.speed_ceiling_mps is None or room is None:
     return None
   accel = stop_accel(speed, float(plan.speed_ceiling_mps), float(room), prev_accel, dt)

@@ -1106,8 +1106,9 @@ class RuntimeSnapshotAdapter:
       visual_preview=onroad.visual_preview, longitudinal_active=onroad.longitudinal_active,
       longitudinal_overridden=onroad.longitudinal_overridden, force_stop=onroad.force_stop,
       traffic_mode=onroad.traffic_mode, lead_detected=onroad.lead_detected, alert_full=alert_full)
+    # StarPilot 7.1.3 no longer publishes conditional mode, so its stop reason is replay only; End to End's own is the live one
     light_stop_is_qualified = light_stop_qualifies(light_stop_gate, timer_gear_drive,
-                                                   cem_stop=light_stop_hard and stop_active(onroad))
+                                                   cem_stop=light_stop_hard and (stop_active(onroad) or onroad.e2e_slowdown == "Stopping"))
     light_stop_seconds = self._light_stop_timer.step(
       now_ns=now_ns, drive_key=drive_key, car_fresh=timer_car_fresh,
       standstill=bool(timer_standstill) and not longitudinal_overridden, reverse=timer_reverse,

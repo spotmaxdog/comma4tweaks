@@ -443,6 +443,23 @@ class TestOnroadAxes(unittest.TestCase):
     companion.sourcePlanMonoTime -= 1
     self.assertEqual(self.state(True, True).e2e_slowdown, 'Slowing')
 
+  def test_stoplight_timer_starts_on_an_end_to_end_stop_without_a_lead(self):
+    # conditional mode's stop reason, the timer's other cue beside Force Stop, is no longer published live
+    self.ui.sm['selfdriveState'].experimentalMode = True
+    self.ui.sm['carState'].gearShifter = 'drive'
+    timer = self.adapter._light_stop_timer = Mock(step=Mock(return_value=None))
+    plan = NS(aTarget=-0.6, hasLead=False, shouldStop=True, longitudinalPlanSource='e2e')
+    self.ui.sm.put('longitudinalPlan', plan)
+
+    def qualifies(longitudinal=True):
+      state = self.state(True, longitudinal)
+      return timer.step.call_args.kwargs['qualifies'], state.lead_detected
+
+    self.assertEqual(qualifies(), (True, False))
+    self.assertEqual(qualifies(longitudinal=False), (False, False))
+    plan.shouldStop = False
+    self.assertEqual(qualifies(), (False, False))
+
   def test_end_to_end_pedal_override_keeps_lead_cue_between_model_and_plan(self):
     self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
     sm = self.ui.sm

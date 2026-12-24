@@ -15,6 +15,7 @@ from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda import odyssey_gas_response
+from opendbc.car.honda.set_speed import set_speed_factor
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.insight_long import InsightLearners
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, insight_gas_offset_enabled
@@ -413,6 +414,7 @@ class BoschLongitudinal:
     # off until set_dwl
     self.dwl = DriveWithLoad(2 * DT_CTRL) if (bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD) else None
     self.dwl_enabled = False
+    self.set_speed_factor = set_speed_factor(cp)  # the planner holds the corrected set speed: the band is around that one
     self.dwl_mode = MODE_PASS
     # The planner's plan source, handed in by card (openpilot/starpilot/car/honda/drive_with_load_caller.py) before each
     # apply. Drive with Load reshapes only a plan the cruise candidate made; anything else (lead, e2e, unknown) is stock.
@@ -663,7 +665,7 @@ class BoschLongitudinal:
       self.dwl_active = bool(CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed and
                                self.cruise_source_s >= CRUISE_SOURCE_DWELL_S)
       dwl_target, brakes_allowed = self.dwl.update(
-        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed, self.dwl_active,
+        gas_pedal_force, CS.out.vEgo, CC.hudControl.setSpeed * self.set_speed_factor, self.dwl_active,
         actuators.longControlState,
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))

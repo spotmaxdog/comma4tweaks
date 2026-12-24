@@ -3,12 +3,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from opendbc.car.honda.set_speed import ACCORD_HYBRID_SET_SPEED_FACTOR
 from openpilot.starpilot.longitudinal import bosch_a_upstream, planner_selection
 from openpilot.starpilot.longitudinal.upstream import mpc, planner
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_start_speed_floor import ACCORD_HYBRID, OTHER_CARS, crawl_sm
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_toggles import RecordingSolver
 
-V_SET = 40.0 / 3.6  # crawl_sm's vCruise is 40 km/h
+V_SET = 40.0 / 3.6 * ACCORD_HYBRID_SET_SPEED_FACTOR  # crawl_sm's vCruise is 40 km/h, held at the vEgo that shows it
 
 
 def build(cp, dead_zone):
@@ -56,6 +57,24 @@ class TestDeadZoneRouting(unittest.TestCase):
     with patch.object(planner_selection, 'read_selection', lambda _p: SimpleNamespace(starpilot=False)):
       self.assertEqual(planner_selection.run_selected(params, lambda: 'starpilot', importer=lambda _: plannerd), 'ran')
     self.assertIs(plannerd.LongitudinalPlanner, bosch_a_upstream.LongitudinalPlanner)
+
+
+class TestSetSpeedCorrection(unittest.TestCase):
+  def settled(self, p, v_ego, ceiling=None):
+    for frame in range(40):
+      p.update(crawl_sm(frame, v_ego=v_ego, d_rel=150.0, v_lead=30.0), cruise_ceiling=ceiling)
+    return float(p.a_cruise)
+
+  def test_the_corrected_speed_is_held_with_and_without_the_dead_zone(self):
+    raw = V_SET / ACCORD_HYBRID_SET_SPEED_FACTOR
+    for dead_zone in (False, True):
+      self.assertAlmostEqual(self.settled(build(ACCORD_HYBRID, dead_zone), V_SET), 0.0, places=3)
+      self.assertGreater(self.settled(build(ACCORD_HYBRID, dead_zone), raw), 0.02)
+
+  def test_module_functions_restored(self):
+    select = planner.select_cruise_ceiling
+    self.settled(build(ACCORD_HYBRID, True), V_SET)
+    self.assertIs(planner.select_cruise_ceiling, select)
 
 
 if __name__ == '__main__':

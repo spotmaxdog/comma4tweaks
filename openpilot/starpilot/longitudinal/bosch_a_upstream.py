@@ -2,18 +2,21 @@
 
 upstream/planner.py is pinned by its sha256 in upstream/provenance.json (tests/test_planner_selection.py), so every
 project change to the planner's arithmetic lives here as a subclass instead. planner_selection.run_selected swaps this
-class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). Two additions,
+class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). Three additions,
 both inert on every other car (the subclass then runs the pinned update() untouched):
 
 - Drive with Load cruise dead zone (cruise_deadband.py): the pinned update() calls get_cruise_accel for the cruise
   candidate; while the dead zone is enabled that call is routed through speed_error=cruise_deadband.error(...), computed
   once per frame (the engage-init call reuses it), exactly as the in-tree edit did.
 - MPC start speed floor (below): the MPC's start speed is lifted for the crawl; the planner's own filter is not touched.
+- Set speed correction (opendbc honda set_speed.py): the driver's set speed becomes the vEgo at which the dash shows it.
 """
+from opendbc.car.honda.set_speed import SAME_SPEED_TOL, set_speed_factor
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.starpilot.longitudinal.upstream import planner as _upstream
+from openpilot.starpilot.longitudinal.cruise_ceiling import CeilingDecision
 from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
 
 # ---- BOSCH-A MPC start speed floor (hybrid Accord on the Bosch-A harness only; not in upstream 521db4c8; was inline in upstream/planner.py) ----
@@ -82,9 +85,11 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
   def __init__(self, CP, *args, **kwargs):
     super().__init__(CP, *args, **kwargs)
     self.cruise_deadband = cruise_deadband_for(CP)  # Drive with Load speed band; None (stock) on other cars
+    self.set_speed_factor = set_speed_factor(CP)  # vEgo over true speed; 1.0 on other cars
     self.start_speed_floor = start_speed_floor_enabled(CP)  # crawl floor (floor_start_speed); False elsewhere
     self._frame_sm = None
     self._frame_speed_error = None
+    self._frame_set_speed = False  # this frame's v_cruise is the corrected set speed, not a ceiling
     stock_set_cur_state = self.mpc.set_cur_state
 
     def set_cur_state(v, a):
@@ -101,14 +106,27 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     reset_state = long_off if self.CP.openpilotLongitudinalControl else not sm['selfdriveState'].enabled
     reset_state = reset_state or sm['carState'].vCruise == V_CRUISE_UNSET
     return self.cruise_deadband.error(v_cruise, v_ego, active=not reset_state, dt=self.dt,
-                                      v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS)
+                                      v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS * self.set_speed_factor)
 
   def update(self, sm, **kwargs):
     # forwards every keyword plannerd passes (cruise_ceiling, stop_plan, stop_room, wheel_coast, ...): the pinned update()
     # gains new ones with each upstream merge, and a fixed list here would crash the planner on the Accord
     self._frame_sm = sm
     self._frame_speed_error = None
+    self._frame_set_speed = False
     stock_get_cruise_accel = _upstream.get_cruise_accel
+    stock_select_cruise_ceiling = _upstream.select_cruise_ceiling
+
+    def select_cruise_ceiling(ceiling, *, driver_v_cruise_kph, driver_cruise_mps, **kwargs):
+      # the ceiling is compared with the speed the driver set, so one equal to it still does not bind; only with no ceiling
+      # is the corrected set speed handed back, as the frame's v_cruise
+      decision = stock_select_cruise_ceiling(ceiling, driver_v_cruise_kph=driver_v_cruise_kph, driver_cruise_mps=driver_cruise_mps,
+                                             **kwargs)
+      binds = decision.effective_mps is not None and decision.effective_mps < driver_cruise_mps - SAME_SPEED_TOL
+      if binds or driver_v_cruise_kph == V_CRUISE_UNSET:
+        return decision
+      self._frame_set_speed = True
+      return CeilingDecision(driver_cruise_mps * self.set_speed_factor, decision.status)
 
     def get_cruise_accel(e2e, v_cruise, v_ego, *args, **kwargs):
       # one dead-zone step per frame: the engage-init call (jerk_limit=False) reuses the first call's error. The pinned
@@ -118,10 +136,20 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       kwargs.pop('predicted_speed', None)
       return stock_get_cruise_accel(e2e, self._frame_speed_error + v_ego, v_ego, *args, **kwargs)
 
+    def get_cruise_accel_set_speed(*args, **kwargs):
+      # Drive with Load off: the pinned update() drops the predicted speed under a ceiling, and this is not one
+      if self._frame_set_speed and not sm['controlsState'].forceDecel and 'predicted_speed' in kwargs:
+        kwargs['predicted_speed'] = self.v_desired_filter.x
+      return stock_get_cruise_accel(*args, **kwargs)
+
     try:
+      if self.set_speed_factor != 1.0:
+        _upstream.select_cruise_ceiling = select_cruise_ceiling
+        _upstream.get_cruise_accel = get_cruise_accel_set_speed
       if self.cruise_deadband is not None:
         _upstream.get_cruise_accel = get_cruise_accel  # the pinned update() resolves it at call time; single-threaded
       return super().update(sm, **kwargs)
     finally:
       _upstream.get_cruise_accel = stock_get_cruise_accel
+      _upstream.select_cruise_ceiling = stock_select_cruise_ceiling
       self._frame_sm = None

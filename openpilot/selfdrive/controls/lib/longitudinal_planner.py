@@ -7,6 +7,7 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
+from opendbc.car.honda.set_speed import SAME_SPEED_TOL, set_speed_factor
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, bolt_pedal_regen_gear, is_bolt_pedal_profile
@@ -184,6 +185,7 @@ class LongitudinalPlanner:
       human_following.install(self.mpc)
     # lead(): law/coast/need floor on the lead candidate; step(): brake onset ramp; always on for Bosch-A Hondas
     self.bosch_a_long = HondaBoschALongEnhancement(CP, dt)
+    self.set_speed_factor = set_speed_factor(CP)  # hybrid Bosch-A Accord: vEgo reads over the true speed; 1.0 elsewhere
     self.cruise_deadband = CruiseDeadband(cruise_deadband_enabled(CP))  # Drive with Load speed band; inert on other cars
     self.bosch_a_release = BoschARelease(CP, dt)  # release coast (no gas off a departing radar lead) + brake release smoothing; bosch_a_release.py
     self.bosch_a_stop_gap = BoschAStopGap(CP, dt)  # stop hold + no gas inside the stop gap; bosch_a_stop_gap.py
@@ -305,6 +307,9 @@ class LongitudinalPlanner:
     self.last_cruise_ceiling_status = ceiling.status
     if ceiling.effective_mps is not None:
       v_cruise = ceiling.effective_mps
+    if self.set_speed_factor != 1.0 and v_cruise >= selected_mps - SAME_SPEED_TOL:  # after the ceiling is compared: one equal to the set speed must not start to bind (opendbc honda set_speed.py)
+      selected_mps *= self.set_speed_factor
+      v_cruise = selected_mps
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
     profile_eligible = (self.CP.openpilotLongitudinalControl and
                         sm['selfdriveState'].enabled and not long_control_off and sm['carControl'].longActive)
@@ -637,7 +642,7 @@ class LongitudinalPlanner:
                                      downhill_error=downhill_error, gentle_settle=gentle_settle, predicted_speed=predicted_speed,
                                      dwl_error=self.cruise_deadband.accel_request(
                                        v_cruise, v_ego, active=not reset_state, dt=self.dt,
-                                       v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS))
+                                       v_set=min(sm['carState'].vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS * self.set_speed_factor))
     if self.button_cruise is not None:
       button_target = self.button_cruise.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target_speed=v_cruise,

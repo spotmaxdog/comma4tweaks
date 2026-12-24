@@ -31,11 +31,12 @@ SPEAKER_CLASS = (4, 5)
 
 
 def set_device_class(major: int, minor: int) -> bool:
-  # btmgmt takes the minor class as its byte in the class field (shifted past the two format bits).
+  # btmgmt takes the minor class as its byte in the class field (shifted past the two format bits). It also hangs until the
+  # timeout when its stdin is at EOF (a daemon's /dev/null), so it gets a line of input.
   for command in (['sudo', '-n', 'btmgmt', '--index', '0', 'class', str(major), str(minor << 2)],
                   ['sudo', '-n', 'hciconfig', 'hci0', 'class', f'{(major << 8) | (minor << 2):#08x}']):
     try:
-      if subprocess.run(command, capture_output=True, timeout=5).returncode == 0:
+      if subprocess.run(command, capture_output=True, timeout=5, input=b'\n').returncode == 0:
         return True
     except (OSError, subprocess.TimeoutExpired):
       pass

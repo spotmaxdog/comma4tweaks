@@ -145,3 +145,23 @@ def test_losing_the_lease_while_waiting_keeps_the_projection(monkeypatch):
   unit.stop.assert_not_called()
   bluez.close.assert_called_once()
   assert unit._bluez is None and unit._wired_car == "" and unit._wired_handsfree_retry() is None
+
+
+def test_phone_class_passes_btmgmt_the_shifted_minor_byte(monkeypatch):
+  from openpilot.starpilot.bluetooth import owner
+  from openpilot.starpilot.system.starport import bluez_phone
+  calls = []
+  monkeypatch.setattr(owner.subprocess, "run", lambda command, **_: calls.append(command) or Mock(returncode=0))
+  phone = bluez_phone.BluezPhone.__new__(bluez_phone.BluezPhone)
+  phone.log, phone._class_changed, phone._original_class = Mock(), False, None
+  phone.adapter = Mock(return_value=("/org/bluez/hci0", {"Class": 0x240414}))
+  phone.set_phone_class()
+  phone.restore_class()
+  assert [command[2:4] + command[-2:] for command in calls] == [["btmgmt", "--index", "2", "12"], ["btmgmt", "--index", "4", "20"]]
+
+
+def test_linked_car_gets_the_phone_class(monkeypatch):
+  unit, phone = fixture(monkeypatch)
+  unit.config["phone_class"] = True
+  unit._wired_handsfree(CAR)
+  phone.set_phone_class.assert_called_once()

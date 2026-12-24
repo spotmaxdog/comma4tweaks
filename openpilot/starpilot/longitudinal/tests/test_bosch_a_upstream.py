@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from opendbc.car import structs
+from opendbc.car.honda.bosch_lead_hold import FollowLead
+from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
 from opendbc.car.honda.set_speed import ACCORD_HYBRID_SET_SPEED_FACTOR
+from opendbc.car.honda.tests.test_set_speed import params
+from opendbc.car.honda.values import CarControllerParams
 from openpilot.starpilot.longitudinal import bosch_a_upstream, planner_selection
 from openpilot.starpilot.longitudinal.upstream import mpc, planner
 from openpilot.starpilot.longitudinal.tests.test_bosch_a_start_speed_floor import ACCORD_HYBRID, OTHER_CARS, crawl_sm
@@ -70,6 +75,43 @@ class TestSetSpeedCorrection(unittest.TestCase):
     for dead_zone in (False, True):
       self.assertAlmostEqual(self.settled(build(ACCORD_HYBRID, dead_zone), V_SET), 0.0, places=3)
       self.assertGreater(self.settled(build(ACCORD_HYBRID, dead_zone), raw), 0.02)
+
+  def test_the_planner_and_both_held_gases_use_the_same_speed_corrected_once(self):
+    kph, seen = 112.0, {}
+
+    def watch(name, owner, method, position):
+      real = getattr(owner, method)
+
+      def call(*args, **kwargs):
+        seen.setdefault(name, []).append(kwargs['v_set'] if 'v_set' in kwargs else args[position])
+        return real(*args, **kwargs)
+      setattr(owner, method, call)
+
+    p = build(ACCORD_HYBRID, True)
+    watch('planner', p.cruise_deadband, 'error', None)
+    for frame in range(3):
+      sm = crawl_sm(frame, v_ego=31.5, d_rel=150.0, v_lead=40.0)
+      sm['carState'].vCruise = kph
+      p.update(sm)
+    cp = params()
+    lon = BoschLongitudinal(cp, CarControllerParams(cp))
+    lon.set_dwl(True)
+    watch('band', lon.dwl, 'update', 2)
+    watch('open road', lon.dwl.throttle, 'update', 2)
+    watch('lead', lon.lead_hold, 'update', 2)
+    cc = structs.CarControl(longActive=True)
+    cc.actuators.longControlState = 'pid'
+    cc.hudControl.setSpeed = kph / 3.6  # controlsd: the number on the dash
+    cs = SimpleNamespace(out=SimpleNamespace(vEgo=31.8, aEgo=0.0, gasPressed=False, brakePressed=False, standstill=False))
+    lon.set_follow_lead(FollowLead(70.0, 31.8, 0.0, float('inf'), 0.0))
+    for source in ('cruise', 'lead0'):
+      lon.set_plan_source(source)
+      for _ in range(60):
+        lon.update(cc, cs, 0.0)
+    self.assertEqual(set(seen), {'planner', 'band', 'open road', 'lead'})
+    for name, speeds in seen.items():
+      for speed in speeds:
+        self.assertAlmostEqual(speed, kph / 3.6 * ACCORD_HYBRID_SET_SPEED_FACTOR, places=3, msg=name)
 
   def test_module_functions_restored(self):
     select = planner.select_cruise_ceiling

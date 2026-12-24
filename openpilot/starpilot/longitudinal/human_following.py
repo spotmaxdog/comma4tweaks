@@ -141,11 +141,20 @@ def upstream_lead_paths(model, radar_state, v_ego):
 # Hard-braking lead (owner route 00000038--ffd311547d, 2026-12-22): four stops ended 1.6-2.7 m behind a lead that braked at
 # -2..-3 m/s^2 to a stop. The path above takes the lead's future from the model alone, and the model expected each one to ease
 # off (seg 232 at 34.0 s: 3.2 m/s in 1.7 s against 1.2 m/s from aLeadK). While a radar lead closes and brakes this hard the MPC
-# gets the nearer and slower of the two forecasts at every step; it is never softer than the model path alone.
+# gets the nearer and slower of the two forecasts at every step; it is never softer than the model path alone. Only for a lead
+# that is near in time: on that drive the rule also made 23 brakes firmer that already had over 6 s TTC and 1.2 s headway. This
+# gate leaves 20 of them and changes none of the stops it is for (closed-loop simulation). TTC alone cannot tell them apart (two of
+# those stops started at 23 and 27 s) and as the only gate it made seg 107 brake later and harder.
 HARD_LEAD_ACCEL = -1.5       # m/s^2, aLeadK at or below this starts it
 HARD_LEAD_ACCEL_EXIT = -1.0  # m/s^2, and it lasts until aLeadK is above this (aLeadK noise around one threshold would chatter)
 HARD_LEAD_CLOSING = 0.5      # m/s
 HARD_LEAD_CLOSING_EXIT = 0.2  # m/s
+HARD_LEAD_TTC = 10.0         # s, time to contact at or under this, or
+HARD_LEAD_TTC_EXIT = 14.0    # s
+HARD_LEAD_HEADWAY = 2.0      # s, time gap at or under this, or
+HARD_LEAD_HEADWAY_EXIT = 2.3  # s
+HARD_LEAD_NEAR = 20.0        # m, distance at or under this
+HARD_LEAD_NEAR_EXIT = 23.0   # m
 HARD_LEAD_FADE_FRAMES = 20   # 1.0 s back to the model path once it ends: the brake is not let off in one step
 
 
@@ -166,6 +175,17 @@ class HardLeadPaths:
     self.leads = (None, None)  # this frame's leads with the newborn bound applied
     self.weights: dict[int, float] = {}
 
+  @staticmethod
+  def hard(lead, v_ego: float, on: bool) -> bool:
+    """A radar lead that closes, brakes hard and is near in time; on: it was on the last frame."""
+    closing = float(v_ego) - float(lead.vLead)
+    if not (float(lead.aLeadK) <= (HARD_LEAD_ACCEL_EXIT if on else HARD_LEAD_ACCEL) and
+            closing > (HARD_LEAD_CLOSING_EXIT if on else HARD_LEAD_CLOSING)):
+      return False
+    return float(lead.dRel) <= max(closing * (HARD_LEAD_TTC_EXIT if on else HARD_LEAD_TTC),
+                                   float(v_ego) * (HARD_LEAD_HEADWAY_EXIT if on else HARD_LEAD_HEADWAY),
+                                   HARD_LEAD_NEAR_EXIT if on else HARD_LEAD_NEAR)
+
   def frame(self, radar_state, a_ego: float, v_ego: float, model_v2=None):
     from openpilot.starpilot.longitudinal.honda_bosch_a_long import bound_newborn_leads
     bounded = bound_newborn_leads(radar_state, a_ego, self.hold, model_v2=model_v2)
@@ -176,9 +196,7 @@ class HardLeadPaths:
         continue
       track = int(lead.radarTrackId)
       last = self.weights.get(track, 0.0)
-      closing, a_lead = float(v_ego) - float(lead.vLead), float(lead.aLeadK)
-      on = last >= 1.0
-      if a_lead <= (HARD_LEAD_ACCEL_EXIT if on else HARD_LEAD_ACCEL) and closing > (HARD_LEAD_CLOSING_EXIT if on else HARD_LEAD_CLOSING):
+      if self.hard(lead, v_ego, last >= 1.0):
         weights[track] = 1.0
       elif last > 0.0:
         weights[track] = max(0.0, last - 1.0 / HARD_LEAD_FADE_FRAMES)

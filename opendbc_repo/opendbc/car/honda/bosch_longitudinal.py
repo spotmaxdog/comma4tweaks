@@ -748,7 +748,7 @@ class BoschLongitudinal:
       # low the plan's own gas can be too little for a headwind, and the car would sit far under the set speed. Never behind a lead
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
           not self.launch_window_open and not self.launch_open and self.dwl_mode != MODE_GLIDE and
-          (held_gas is None or self.dwl.gas is not None and self.dwl.throttle.fell_out and not brakes_allowed)):
+          (held_gas is None and not self.hold_release or self.dwl.gas is not None and self.dwl.throttle.fell_out and not brakes_allowed)):
         # the learner sees the command and force without the creep feedforward (creep_ff is 0 on every other car)
         learn_force = gas_pedal_force - self.creep_ff
         gas_error = self.accel - self.creep_ff - CS.out.aEgo
@@ -786,7 +786,7 @@ class BoschLongitudinal:
       launch_factor = self.launch_learner.gain
     gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    if self.dwl_mode != MODE_GLIDE and held_gas is None:
+    if self.dwl_mode != MODE_GLIDE and held_gas is None and not self.hold_release:
       self._learn_gas_alpha(CC, CS, gas_pedal_force - self.creep_ff, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     if held_gas is not None:
@@ -799,6 +799,7 @@ class BoschLongitudinal:
         self.gas = min(GLIDE_GAS, self.gas) if self.gas >= 0.0 else GLIDE_GAS
       else:
         self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
+      self.hold_release = self.hold_release and self.gas > GLIDE_GAS  # all the way down: what comes next starts from the glide
     elif self.dwl_mode == MODE_LOAD or self.hold_release:
       # back out of a glide or a held gas (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s);
       # from a held gas also down, unless the plan slows the car: then what it asks is sent at once
@@ -806,7 +807,7 @@ class BoschLongitudinal:
       ramped = min(self.gas, self.bosch_last_gas + ramp)
       if self.hold_release and target >= HOLD_PLAN_MIN:
         ramped = max(ramped, self.bosch_last_gas - ramp)
-      if self.hold_release and lead_slows(self.follow_lead):
+      if self.hold_release and lead_slows(self.follow_lead, CS.out.vEgo):
         # a lead that starts to brake ends the hold while the plan is still positive: the lookup's gas for that plan is far above
         # the held one (119 -> 244 in half a second), so the car would surge at it and then brake
         ramped = min(ramped, max(self.bosch_last_gas, GLIDE_GAS))
@@ -817,6 +818,8 @@ class BoschLongitudinal:
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed), wind_force, hill_brake,
                                               brakes_allowed)
+    if self.bosch_braking:
+      self.hold_release = False
     self._update_lead_soft_start(was_braking, stopping)
     if self.creep_ff_enabled and self.brake_edge is not None:
       self._limit_creep_ff_edge(gas_pedal_force - self.creep_ff, target, stopping, was_braking)

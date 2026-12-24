@@ -92,9 +92,10 @@ def cap_gas(v_ego: float, cap: float, wind_brake: float) -> float:
   return float(np.clip(flat_gas(v_ego) + GAS_PER_ACCEL * (cap - CAP_WIND_FACTOR * wind_brake), GLIDE_GAS, HOLD_GAS_MAX))
 
 
-def lead_slows(lead: FollowLead | None) -> bool:
-  """The car ahead closes in or brakes: no time to press the gas further."""
-  return lead is not None and (lead.closing > 0.0 or lead.a_lead < HOLD_LEAD_ACCEL)
+def lead_slows(lead: FollowLead | None, v_ego: float) -> bool:
+  """The car ahead brakes, or closes in within CAP_TIME_GAP: no time to press the gas further. A far one that closes slowly does not
+  count: the plan may speed the car up to it."""
+  return lead is not None and (lead.a_lead < HOLD_LEAD_ACCEL or lead.closing > 0.0 and lead.d_rel < CAP_TIME_GAP[0] * v_ego)
 
 
 def cap_share(lead: FollowLead, v_ego: float) -> float:

@@ -220,6 +220,26 @@ def test_no_more_gas_when_the_lead_ends_the_hold_by_slowing(source, who):
     assert max(b - a for a, b in zip([last] + back, back)) <= GLIDE_GAS_RAMP * DT + 1e-6 and back[-1] > 80.0
 
 
+@pytest.mark.parametrize("glide_first", [False, True])
+def test_a_far_lead_closing_slowly_does_not_keep_the_gas_down(glide_first):
+  # it did, for up to 34 s, and the gas factor learner wound up to its limit against the held gas meanwhile
+  lon = held(accel=0.12)
+  if glide_first:
+    drive(lon, 0.0, lead(closing=1.4), s=2.0)
+  before = drive(lon, 0.2, lead(closing=1.4))[1]
+  drive(lon, 0.6, lead(gap=126.0, closing=2.0), s=1.5)
+  assert lon.gas > before + 50.0 and lon.gas > 170.0
+
+
+def test_the_learners_wait_while_the_gas_is_kept_down():
+  lon = held(accel=0.2)
+  drive(lon, 0.3, lead(closing=1.4))
+  assert lon.hold_release
+  before = (lon.bosch_gas_factor, lon.gas_alpha)
+  drive(lon, 0.3, lead(closing=1.4), s=10.0)
+  assert (lon.bosch_gas_factor, lon.gas_alpha) == before
+
+
 def test_the_load_cap_fades_and_never_steps():
   shares = [cap_share(lead(closing=-0.01 * i), V) for i in range(400)]
   assert shares[0] == 1.0 and shares[-1] == 0.0 and all(0.0 <= a - b < 0.02 for a, b in zip(shares, shares[1:]))

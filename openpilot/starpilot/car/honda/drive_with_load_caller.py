@@ -1,5 +1,5 @@
-"""card hook for Drive with Load: hands the planner's plan source and the closing radar lead to the Honda controller before each
-apply.
+"""card hook for Drive with Load: hands the planner's plan source, the closing radar lead and the lead being followed to the Honda
+controller before each apply.
 
 Drive with Load (opendbc/car/honda/bosch_dwl.py) only reshapes a plan the cruise candidate made. A lead, the e2e model
 (experimental mode), a stop or an unknown source take the stock gas/brake path unchanged: guessing the source from the
@@ -9,7 +9,8 @@ invalid or stale message (older than STALE_NS) is an unknown source, which is st
 
 The lead comes from radarState (longitudinalPlan carries no lead distance or speed). The controller softens how a brake starts;
 lead_brake() is how it knows that a radar lead is closing, how soon, and how hard it brakes. Unknown (missing, invalid, stale,
-no closing radar lead) is None: the start of the brake is then as without it.
+no closing radar lead) is None: the start of the brake is then as without it. follow_lead() is the lead the steady throttle
+(bosch_lead_hold.py) follows; unknown is None there too, and then no gas is held.
 """
 import math
 import time
@@ -87,6 +88,33 @@ def lead_brake(sm, now_ns: int | None = None):
     return None
 
 
+def follow_lead(sm, now_ns: int | None = None):
+  """The radar lead being followed as one bosch_lead_hold.FollowLead: leadOne's speed, and the nearest distance, fastest closing,
+  shortest time to contact and hardest braking of both leads (a second, camera-only one can only end a hold). None without a radar
+  leadOne, or when any number is unknown."""
+  from opendbc.car.honda.bosch_lead_hold import FollowLead
+  try:
+    if not _fresh(sm, LEAD_SERVICE, now_ns):
+      return None
+    one, two = sm[LEAD_SERVICE].leadOne, sm[LEAD_SERVICE].leadTwo
+    if not (one.present and one.radar):
+      return None
+    v_lead = float(one.vLead)
+    d_rel, closing, ttc, a_lead = math.inf, -math.inf, math.inf, math.inf
+    for lead in (one, two):
+      if not lead.present:
+        continue
+      d, v_rel, a = float(lead.dRel), float(lead.vRel), float(lead.aLeadK)
+      if not (math.isfinite(d) and math.isfinite(v_rel) and math.isfinite(a) and math.isfinite(v_lead)):
+        return None
+      d_rel, closing, a_lead = min(d_rel, d), max(closing, -v_rel), min(a_lead, a)
+      if v_rel < 0.0:
+        ttc = min(ttc, max(d, 0.0) / -v_rel)
+    return FollowLead(d_rel, v_lead, closing, ttc, a_lead)
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return None
+
+
 def update(card, now_ns: int | None = None) -> None:
   """now_ns: card's own clock for this frame (replay-aware), the clock the messages' logMonoTime is compared with."""
   controller = getattr(card.CI, "CC", None)
@@ -95,3 +123,5 @@ def update(card, now_ns: int | None = None) -> None:
     owner.set_plan_source(plan_source(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_lead_brake"):
     owner.set_lead_brake(lead_brake(card.sm, now_ns))
+  if owner is not None and hasattr(owner, "set_follow_lead"):
+    owner.set_follow_lead(follow_lead(card.sm, now_ns))

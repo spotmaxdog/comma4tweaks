@@ -74,6 +74,31 @@ def test_no_closing_radar_lead_or_unknown_is_none(sm):
   assert caller.lead_brake(sm, NOW) is None
 
 
+def test_the_followed_lead_is_the_worst_of_both():
+  one, two = lead(d=40.0, v_rel=-1.0, a=0.1), lead(d=30.0, v_rel=0.5, a=-0.7, radar=False)
+  one.vLead, two.vLead = 29.0, 30.5
+  out = caller.follow_lead(_RadarSm(one, two), NOW)
+  assert (out.d_rel, out.v_lead, out.closing, out.ttc, out.a_lead) == (30.0, 29.0, 1.0, 40.0, -0.7)
+  one.vRel = 1.0  # pulling away: no time to contact
+  out = caller.follow_lead(_RadarSm(one, GONE), NOW)
+  assert (out.d_rel, out.closing, out.ttc, out.a_lead) == (40.0, -1.0, float("inf"), 0.1)
+
+
+def test_no_followed_lead_when_it_is_missing_camera_only_stale_or_not_a_number():
+  def sm(one=None, two=GONE, **kw):
+    one = lead() if one is None else one
+    one.vLead = getattr(one, "vLead", 29.0)
+    return _RadarSm(one, two, **kw)
+  assert caller.follow_lead(sm(), NOW) is not None
+  nan = float("nan")
+  for bad in (sm(GONE), sm(lead(radar=False)), sm(lead(a=nan)), sm(lead(d=nan)), sm(lead(v_rel=nan)), sm(two=lead(a=nan)),
+              sm(stamp=NOW - 400_000_000), sm(valid=False), sm(seen=0), sm(stamp=NOW + 1), sm_with("lead0")):
+    assert caller.follow_lead(bad, NOW) is None
+  one = lead()
+  one.vLead = nan
+  assert caller.follow_lead(_RadarSm(one, GONE), NOW) is None
+
+
 def test_update_hands_both_to_the_controller_and_never_gates_card():
   class Both(_Sm):
     def __init__(self):
@@ -84,11 +109,14 @@ def test_update_hands_both_to_the_controller_and_never_gates_card():
     def __getitem__(self, key):
       if key == caller.SERVICE:
         return SimpleNamespace(longitudinalPlanSource="lead0", hasLead=True, shouldStop=False)
-      return SimpleNamespace(leadOne=lead(), leadTwo=GONE)
+      one = lead()
+      one.vLead = 25.0
+      return SimpleNamespace(leadOne=one, leadTwo=GONE)
   got = {}
-  owner = SimpleNamespace(set_plan_source=lambda s: got.update(source=s), set_lead_brake=lambda x: got.update(lead=x))
+  owner = SimpleNamespace(set_plan_source=lambda s: got.update(source=s), set_lead_brake=lambda x: got.update(lead=x),
+                          set_follow_lead=lambda x: got.update(follow=x))
   card = SimpleNamespace(CI=SimpleNamespace(CC=SimpleNamespace(bosch_longitudinal=owner)), sm=Both())
   caller.update(card, NOW)
-  assert got["source"] == "lead0" and got["lead"].ttc == 5.0
+  assert got["source"] == "lead0" and got["lead"].ttc == 5.0 and got["follow"].v_lead == 25.0
   for ignored in (card.sm.ignore_alive, card.sm.ignore_valid, card.sm.ignore_average_freq):
     assert sorted(ignored) == ["longitudinalPlan", "radarState"]

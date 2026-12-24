@@ -10,8 +10,9 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensation, LeadBrake, LeadReliefFade, OVERSHOOT_GAIN,
                                              OVERSHOOT_TAU_S)
-from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
+from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
+from opendbc.car.honda.bosch_lead_hold import HOLD_MIN_SPEED, FollowLead, LeadHold
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -406,6 +407,10 @@ class BoschLongitudinal:
     self.lead_follow_active = False  # a lead plan source, handled by DriveWithLoad.update_lead_follow (coast band, first-touch ramp)
     self.lead_hard = False           # bosch_dwl.hard_lead of lead_brake: no coast band threshold and no first-touch ramp
     self.lead_soft_s = None          # s into the first-touch brake ramp; None = not ramping
+    # Steady throttle behind a lead (bosch_lead_hold.py); follow_lead is the radar lead card hands in, None = none or unknown
+    self.lead_hold = LeadHold(2 * DT_CTRL)
+    self.follow_lead: FollowLead | None = None
+    self.hold_release = False        # the gas is still on its way from a held gas to the path that took over
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -475,6 +480,8 @@ class BoschLongitudinal:
       self.dwl.profile = profile
       if not self.dwl_enabled:
         self.dwl.reset()
+        self.lead_hold.reset()
+        self.hold_release = False
         self.dwl_mode = MODE_PASS
 
   def set_plan_source(self, source: str | None):
@@ -484,6 +491,10 @@ class BoschLongitudinal:
     """The closing radar lead from card (drive_with_load_caller.lead_brake); None: none, or unknown (nothing changes)."""
     self.lead_brake = lead
     self.lead_hard = hard_lead(lead, self.lead_hard)
+
+  def set_follow_lead(self, lead: FollowLead | None):
+    """The radar lead being followed, from card (drive_with_load_caller.follow_lead); None: none, or unknown (no held gas)."""
+    self.follow_lead = lead
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
@@ -650,24 +661,37 @@ class BoschLongitudinal:
         actuators.longControlState,
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None))
-      lead_follow = bool(not self.dwl_active and self.plan_source in LEAD_FOLLOW_SOURCES and CC.longActive and
-                         not CS.out.gasPressed and not CS.out.brakePressed)
-      if lead_follow:
+      driving = CC.longActive and not CS.out.gasPressed and not CS.out.brakePressed
+      lead_follow = bool(not self.dwl_active and self.plan_source in LEAD_FOLLOW_SOURCES and driving)
+      # the model's own plan behind a radar lead on the highway: the plan source flips between the two about once a second, so it gets
+      # the same coast band, but with the stock brake threshold it has today and no first-touch ramp
+      e2e_follow = bool(driving and self.plan_source == "e2e" and self.follow_lead is not None and CS.out.vEgo >= HOLD_MIN_SPEED)
+      if lead_follow or e2e_follow:
         dwl_target, brakes_allowed = self.dwl.update_lead_follow(
           gas_pedal_force, CS.out.vEgo, actuators.longControlState,
-          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard)
+          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard or e2e_follow)
       self.lead_follow_active = bool(lead_follow and self.dwl.lead_active)
       self.dwl_mode = self.dwl.mode
-      if dwl_target != gas_pedal_force:
+      hold_gas = None
+      if (lead_follow or e2e_follow) and not brakes_allowed:
+        # the source's band above is not braking: the gas may be held. The deeper of the plan and its shaped copy decides
+        hold_gas = self.lead_hold.update(min(target, self.accel), CS.out.vEgo, CC.hudControl.setSpeed, hill_brake, self.follow_lead,
+                                         self.bosch_last_gas)
+      else:
+        self.lead_hold.reset()
+      if hold_gas is not None:
+        # like GLIDE the gas is not the lookup's (force 0 here only keeps it sent); ACCEL_COMMAND stays the plan's
+        gas_pedal_force, self.dwl_mode, self.hold_release = 0.0, MODE_HOLD, True
+      elif dwl_target != gas_pedal_force:
         if not brakes_allowed:
           # ACCEL_COMMAND (and the learner's plan) becomes the accel the force target implies: plan - aEgo stays a fair
           # gas error. On a brake frame it stays the plan's: the ACC brakes to it, and only the brake edge sees the target
           self.accel += dwl_target - gas_pedal_force
         gas_pedal_force = dwl_target
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
-      # GLIDE sends a fixed gas, not the lookup's: plan - aEgo there says nothing about the gas factor
+      # GLIDE and HOLD send their own gas, not the lookup's: plan - aEgo there says nothing about the gas factor
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
-          not self.launch_window_open and not self.launch_open and self.dwl_mode != MODE_GLIDE):
+          not self.launch_window_open and not self.launch_open and self.dwl_mode not in (MODE_GLIDE, MODE_HOLD)):
         # the learner sees the command and force without the creep feedforward (creep_ff is 0 on every other car)
         learn_force = gas_pedal_force - self.creep_ff
         gas_error = self.accel - self.creep_ff - CS.out.aEgo
@@ -705,7 +729,7 @@ class BoschLongitudinal:
       launch_factor = self.launch_learner.gain
     gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    if self.dwl_mode != MODE_GLIDE:
+    if self.dwl_mode not in (MODE_GLIDE, MODE_HOLD):
       self._learn_gas_alpha(CC, CS, gas_pedal_force - self.creep_ff, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     if self.dwl_mode == MODE_GLIDE:
@@ -716,9 +740,17 @@ class BoschLongitudinal:
         self.gas = min(GLIDE_GAS, self.gas) if self.gas >= 0.0 else GLIDE_GAS
       else:
         self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
-    elif self.dwl_mode == MODE_LOAD:
-      # back out of a glide (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s)
-      self.gas = min(self.gas, self.bosch_last_gas + GLIDE_GAS_RAMP * 2 * DT_CTRL)
+    elif self.dwl_mode == MODE_HOLD:
+      self.gas = hold_gas
+    elif self.dwl_mode == MODE_LOAD or self.hold_release:
+      # back out of a glide or a held gas (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s);
+      # from a held gas also down, unless the plan slows the car
+      ramp = GLIDE_GAS_RAMP * 2 * DT_CTRL
+      ramped = min(self.gas, self.bosch_last_gas + ramp)
+      if self.hold_release and gas_pedal_force > 0.0:
+        ramped = max(ramped, self.bosch_last_gas - ramp)
+      self.hold_release = self.hold_release and CC.longActive and ramped != self.gas
+      self.gas = ramped
     stopping = self.stopping_flag(actuators.longControlState)
     was_braking = self.bosch_braking
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,

@@ -2,19 +2,28 @@
 
 upstream/planner.py is pinned by its sha256 in upstream/provenance.json (tests/test_planner_selection.py), so every
 project change to the planner's arithmetic lives here as a subclass instead. planner_selection.run_selected swaps this
-class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). Three additions,
-both inert on every other car (the subclass then runs the pinned update() untouched):
+class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). The additions
+below are inert on every other car (the subclass then runs the pinned update() untouched):
 
 - Drive with Load cruise dead zone (cruise_deadband.py): the pinned update() calls get_cruise_accel for the cruise
   candidate; while the dead zone is enabled that call is routed through speed_error=cruise_deadband.error(...), computed
   once per frame (the engage-init call reuses it), exactly as the in-tree edit did.
 - MPC start speed floor (below): the MPC's start speed is lifted for the crawl; the planner's own filter is not touched.
 - Set speed correction (opendbc honda set_speed.py): the driver's set speed becomes the vEgo at which the dash shows it.
+- Braking start speed (BrakingStartSpeed): max(filter, vEgo) as the MPC start speed while braking for a closing radar lead, on
+  any Bosch-A Honda with the radar on.
+- Stopped-lead shift (StoppedLeadShift): taken back while the lead brakes hard, same cars.
+- Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
 """
+import numpy as np
+
 from opendbc.car.honda.set_speed import SAME_SPEED_TOL, set_speed_factor
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.starpilot.longitudinal import human_following
+from openpilot.starpilot.longitudinal.bosch_a_toggles import long_tuning_active
+from openpilot.starpilot.longitudinal.honda_bosch_a_long import NewbornLeadHold
 from openpilot.starpilot.longitudinal.upstream import planner as _upstream
 from openpilot.starpilot.longitudinal.cruise_ceiling import CeilingDecision
 from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
@@ -73,6 +82,66 @@ def floor_start_speed(v_start, v_ego, lead):
   return max(v_start, v_ego - START_FLOOR_MARGIN)
 
 
+# ---- BOSCH-A braking start speed (any Bosch-A Honda with the radar on; not in upstream 521db4c8) ----
+# v_desired_filter is advanced by the requested accel as if the car delivered it at once; the car lags about 0.3 s, so while a
+# brake builds it reads under vEgo (route 00000038--ffd311547d, aTarget under -1.5: median -0.27, p5 -0.64 m/s) and the MPC
+# asks for less brake than the real speed needs. While braking for a closing lead the MPC starts from max(filter, vEgo). Only
+# the MPC's copy is lifted, as with the crawl floor, and by a weight that moves over BRAKE_SPEED_RAMP_S, so neither end steps.
+BRAKE_SPEED_ON = -0.3        # m/s^2, last output at or below this
+BRAKE_SPEED_OFF = -0.1       # m/s^2, and it lasts until the output is above this
+BRAKE_SPEED_CLOSING = 0.5    # m/s
+BRAKE_SPEED_CLOSING_OFF = 0.0  # m/s
+BRAKE_SPEED_TTC = 10.0       # s, time to contact at or under this, or
+BRAKE_SPEED_TTC_OFF = 14.0   # s
+BRAKE_SPEED_A_LEAD = -1.0    # m/s^2, the closing lead's aLeadK at or below this. Without either (a far lead closing slowly on the
+BRAKE_SPEED_A_LEAD_OFF = -0.5  # highway) the lift only turned a coast into a light brake touch
+BRAKE_SPEED_RAMP_S = 0.5     # s, weight 0 to 1
+
+
+class BrakingStartSpeed:
+  """The MPC start speed while braking for a closing radar lead: moved from the filter's toward max(filter, vEgo), never lowered."""
+  def __init__(self, dt: float):
+    self.step = dt / BRAKE_SPEED_RAMP_S
+    self.on = False
+    self.weight = 0.0
+
+  def urgent(self, lead, v_ego: float) -> bool:
+    if not (lead.present and lead.radar):
+      return False
+    closing = float(v_ego) - float(lead.vLead)
+    if not closing > (BRAKE_SPEED_CLOSING_OFF if self.on else BRAKE_SPEED_CLOSING):
+      return False
+    return (float(lead.dRel) <= closing * (BRAKE_SPEED_TTC_OFF if self.on else BRAKE_SPEED_TTC) or
+            float(lead.aLeadK) <= (BRAKE_SPEED_A_LEAD_OFF if self.on else BRAKE_SPEED_A_LEAD))
+
+  def update(self, v_start: float, a_prev: float, v_ego: float, radar_state) -> float:
+    self.on = (a_prev <= (BRAKE_SPEED_OFF if self.on else BRAKE_SPEED_ON) and
+               (self.urgent(radar_state.leadOne, v_ego) or self.urgent(radar_state.leadTwo, v_ego)))
+    self.weight = min(1.0, self.weight + self.step) if self.on else max(0.0, self.weight - self.step)
+    return float(v_start + self.weight * max(0.0, v_ego - v_start))
+
+
+# ---- BOSCH-A stopped-lead shift behind a braking lead (any Bosch-A Honda with the radar on) ----
+# follow_distance.STOPPED_LEAD_SHIFT_M moves a slow lead's obstacle 0.6 m away so the car settles at the 5 m target. Behind a
+# lead that brakes hard to a stop the car already ends up closer than the target, so there the 0.6 m is taken back.
+SHIFT_FADE_ACCEL = (-1.5, -1.0)  # m/s^2, the lead's aLeadK: no shift at or below the first, all of it at or above the second
+SHIFT_RETURN_MPS = 0.3           # m/s, how fast it comes back (2 s for all of it); it goes at once
+
+
+class StoppedLeadShift:
+  """mpc.stopped_lead_shift_m for this frame."""
+  def __init__(self, shift_m: float, dt: float):
+    self.full = shift_m
+    self.step = SHIFT_RETURN_MPS * dt
+    self.value = shift_m
+
+  def update(self, radar_state) -> float:
+    a_lead = min((float(lead.aLeadK) for lead in (radar_state.leadOne, radar_state.leadTwo) if lead.present), default=0.0)
+    want = self.full * float(np.interp(a_lead, SHIFT_FADE_ACCEL, (0.0, 1.0)))
+    self.value = min(want, self.value + self.step)
+    return self.value
+
+
 def cruise_deadband_for(CP):
   """A CruiseDeadband for the Bosch-A Accord with Drive with Load on, else None (nothing is read or changed)."""
   try:
@@ -87,6 +156,7 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     self.cruise_deadband = cruise_deadband_for(CP)  # Drive with Load speed band; None (stock) on other cars
     self.set_speed_factor = set_speed_factor(CP)  # vEgo over true speed; 1.0 on other cars
     self.start_speed_floor = start_speed_floor_enabled(CP)  # crawl floor (floor_start_speed); False elsewhere
+    self.braking_start_speed = BrakingStartSpeed(self.dt) if long_tuning_active(CP) else None
     self._frame_sm = None
     self._frame_speed_error = None
     self._frame_set_speed = False  # this frame's v_cruise is the corrected set speed, not a ceiling
@@ -97,8 +167,16 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       sm = self._frame_sm
       if self.start_speed_floor and sm is not None:
         v = floor_start_speed(v, sm['carState'].vEgo, sm['radarState'].leadOne)
+      if self.braking_start_speed is not None and sm is not None:
+        v = self.braking_start_speed.update(v, a, sm['carState'].vEgo, sm['radarState'])
       stock_set_cur_state(v, a)
     self.mpc.set_cur_state = set_cur_state
+    self.stopped_lead_shift = None if self.mpc.stopped_lead_shift_m is None else StoppedLeadShift(self.mpc.stopped_lead_shift_m, self.dt)
+    # the pinned update() asks element 0 of this tuple for the lead paths
+    self.hard_lead_paths = None
+    if long_tuning_active(CP) and self.bosch_a_model_leads is not None:
+      self.hard_lead_paths = human_following.HardLeadPaths(self.mpc.process_lead, NewbornLeadHold())
+      self.bosch_a_human = (self.hard_lead_paths, *self.bosch_a_human[1:])
 
   def _dead_zone_error(self, sm, v_cruise, v_ego):
     """cruise_deadband.error for this frame, as the in-tree edit computed it (active outside reset_state)."""
@@ -114,6 +192,10 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     self._frame_sm = sm
     self._frame_speed_error = None
     self._frame_set_speed = False
+    if self.stopped_lead_shift is not None:
+      self.mpc.stopped_lead_shift_m = self.stopped_lead_shift.update(sm['radarState'])
+    if self.hard_lead_paths is not None:
+      self.hard_lead_paths.frame(sm['radarState'], sm['carState'].aEgo, sm['carState'].vEgo, sm['modelV2'])
     stock_get_cruise_accel = _upstream.get_cruise_accel
     stock_select_cruise_ceiling = _upstream.select_cruise_ceiling
 

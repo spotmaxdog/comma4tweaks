@@ -361,11 +361,11 @@ class Car(VehicleKeepalive):
                                     ignore_avg_freq=missing_cc_services)
 
     # Drive with Load: decided from the CP (Bosch-A Accord only) before the flag file is read; every other car keeps its
-    # services and SubMaster exactly as built above. The plan source is an optional input (never alive/valid/freq checked)
+    # services and SubMaster exactly as built above. Plan source and radar lead are optional inputs (never alive/valid/freq checked)
     from openpilot.starpilot.car.honda import drive_with_load_caller
     self.dwl_on = drive_with_load_caller.subscribe(self.CP, subscribed_services)
     if self.dwl_on:
-      ign = list(ign or []) + [drive_with_load_caller.SERVICE]
+      ign = list(ign or []) + list(drive_with_load_caller.SERVICES)
       self.sm = messaging.SubMaster(subscribed_services, ignore_alive=ign, ignore_valid=ign, ignore_avg_freq=ign)
 
     self.CP.alternativeExperience = 0

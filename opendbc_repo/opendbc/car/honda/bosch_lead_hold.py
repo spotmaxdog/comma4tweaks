@@ -1,0 +1,161 @@
+"""Steady throttle behind a lead (Drive with Load, Bosch-A Accord): hold one gas position that keeps the speed instead of pulsing
+between the glide gas and a push.
+
+Route 00000038--ffd311547d, 90 min over 20 m/s: the lead-following coast band can only send the glide gas (20) or about 190 and
+up, but the car needs about 85-150 to hold its speed, so it switched between coasting, pushing and braking 10 times a minute.
+While the lead drives steadily the foot stays still here:
+  - the held gas is the gas that holds this speed on this grade (a slow grade estimate), plus a small trim toward the lead's
+    speed and the planner's gap. It stays put until the wanted gas is HOLD_STILL away, then moves slowly.
+  - the gas also stays under Drive with Load's cap while the lead is what holds the car back (cap_share).
+  - it lets go on the same frame for anything that may need the brake: the source's own band brakes, a plan under
+    HOLD_PLAN_MIN, a short time to contact or time gap, a braking lead, a closing speed or a speed error past the band.
+  - outside the hold, a plan of zero or more (or one no lower than HOLD_PLAN_MIN behind a lead that is not closing) gets the same gas
+    map plus the plan, so the gas is continuous there too. Any other plan gets the coast band's glide, as without the hold.
+It never requests or delays a brake: the caller (bosch_longitudinal) runs the source's band first, with that source's own brake
+threshold, and asks for a held gas only when that band is not braking. No lead, or a missing or stale one, is no hold.
+Simulation of that drive through the real planner and controller only (numpy MPC, fitted car model); never driven."""
+import numpy as np
+
+from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, MPH
+
+# Gas that holds the speed on a flat road (m/s, gas units). Two fits of the same drive: 84 / 99 / 114 / 130 / 147 at 22 / 26 / 29 / 32 /
+# 35 m/s from a car model, 95 / 116 / 138 at 29 / 32 / 35 from 20 s windows. The lower one: too little gas only opens the gap.
+# The car had held 90-160 for only 34 s of that drive, so the table is interpolated, not observed.
+HOLD_GAS_BP = [20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 40.0]
+HOLD_GAS_V = [62.0, 70.0, 82.0, 96.0, 115.0, 137.0, 170.0]
+GAS_PER_ACCEL = 455.0  # gas units per m/s^2 (same fit, gas 60-240)
+GAS_PER_HILL = 380.0   # and per m/s^2 of hill term: the fit felt 0.84 of the pitch's grade; 1 % is about 37 units
+HOLD_GAS_MAX = 1600.0  # end of the gas lookup
+
+HOLD_MIN_SPEED = 20.0      # m/s; the fit has nothing below it, and stop-and-go is not for a held gas
+HOLD_MIN_SPEED_IN = 20.5
+HOLD_BAND = 3.0 * MPH      # m/s off the lead's speed (or the set speed, the lower one)
+HOLD_BAND_IN = 0.8 * HOLD_BAND
+# m/s^2, the planner's request. At -0.10 the gas stayed on where the car without a hold already coasted: a little closer at times
+HOLD_PLAN_MIN = -0.06
+HOLD_PLAN_MIN_IN = -0.03
+HOLD_PLAN_MAX = 0.40       # more than this is a real speed-up, not a trim
+HOLD_PLAN_MAX_IN = 0.32
+HOLD_MIN_TTC = 15.0        # s
+HOLD_MIN_TIME_GAP = 1.2    # s
+HOLD_LEAD_ACCEL = -0.5     # m/s^2, the lead's own accel (aLeadK)
+HOLD_LEAD_ACCEL_IN = -0.4
+HOLD_CLOSING = 3.0 * MPH   # m/s
+HOLD_CLOSING_IN = 1.0
+HOLD_SETTLE_S = 0.3        # s the entry conditions last before the gas is held
+
+HOLD_HILL_TAU = 1.5        # s
+HOLD_LEAD_TAU = 2.0        # s, the lead's speed
+HOLD_SPEED_GAIN = 0.06     # m/s^2 per m/s off the lead's speed
+# The planner's own request is the gap error. A small share of a positive one keeps the gap from growing until HOLD_PLAN_MAX and a push
+# (once a minute behind a perfectly steady lead); more of it, or a negative one, followed closer in the simulation
+HOLD_PLAN_GAIN = 0.15
+HOLD_PLAN_TAU = 4.0        # s
+HOLD_TRIM_MAX = 0.12       # m/s^2
+HOLD_STILL = 15.0          # gas units the wanted gas may differ before the foot moves (it stops within HOLD_STILL_END)
+HOLD_STILL_END = 3.0
+HOLD_SLEW = 10.0           # gas units per s while it moves; a large error (a crest, a long hill) is closed in HOLD_CATCH_UP_S
+HOLD_CATCH_UP_S = 3.0
+HOLD_GAS_RISE = 100.0      # gas units per s (0.2 m/s^3) into the hold and on the map; GLIDE_GAS_RAMP down, and up for a real speed-up
+# Load cap (owner: the loss that matters is the engine kicking out of direct drive at the high end; all 48 kickouts of that drive were
+# on lead and e2e plans). Behind a lead the gas stays under Drive with Load's own cap (bosch_dwl.load_cap: 85-95 % of the learned
+# declutch force), which only opens the gap. It fades out over these ranges where the lead no longer holds the car back (it pulls
+# away, or is far ahead), so following traffic up to speed is not held back for long, and below highway speed. No radar lead: no cap.
+CAP_PULL_AWAY = (2.0, 3.0)  # m/s the lead is faster
+CAP_TIME_GAP = (2.5, 3.0)   # s
+CAP_SPEED = (20.0, 22.0)    # m/s
+# a lead that jumps this much between two frames is another car
+NEW_LEAD_DISTANCE = 4.0    # m
+NEW_LEAD_SPEED = 3.0       # m/s
+
+
+class FollowLead:
+  """The radar lead being followed (drive_with_load_caller.follow_lead). Distance, closing speed, time to contact and lead accel
+  are the worst of both leads; v_lead is the first one's."""
+  __slots__ = ("d_rel", "v_lead", "closing", "ttc", "a_lead")
+
+  def __init__(self, d_rel: float, v_lead: float, closing: float, ttc: float, a_lead: float):
+    self.d_rel, self.v_lead, self.closing, self.ttc, self.a_lead = d_rel, v_lead, closing, ttc, a_lead
+
+
+def cap_share(lead: FollowLead, v_ego: float) -> float:
+  """How much of the load cap applies behind this lead: 1 all of it, 0 none."""
+  return float(min(np.interp(-lead.closing, CAP_PULL_AWAY, (1.0, 0.0)), np.interp(lead.d_rel / max(v_ego, 1.0), CAP_TIME_GAP, (1.0, 0.0)),
+                   np.interp(v_ego, CAP_SPEED, (0.0, 1.0))))
+
+
+class LeadHold:
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.holding = False  # the gas is held (False with a gas returned: the map plus the plan)
+    self.moving = False   # the held gas is on its way to the wanted one
+    self.foot = 0.0
+    self.settle_s = 0.0
+    self.hill = None      # low-passed hill term
+    self.plan = None      # low-passed planner request
+    self.v_lead = None    # low-passed lead speed
+    self.last_lead = None
+    self.cap_gas = HOLD_GAS_MAX  # the gas at the load cap, and how much of the cap applies (cap_share)
+    self.cap_share = 0.0
+
+  def _low_pass(self, state: float | None, x: float, tau: float) -> float:
+    return x if state is None else state + (x - state) * self.dt / (tau + self.dt)
+
+  def _see_lead(self, lead: FollowLead):
+    last, self.last_lead = self.last_lead, lead
+    if last is None or abs(lead.d_rel - last.d_rel) > NEW_LEAD_DISTANCE or abs(lead.v_lead - last.v_lead) > NEW_LEAD_SPEED:
+      self.v_lead, self.holding, self.settle_s = None, False, 0.0
+    self.v_lead = self._low_pass(self.v_lead, lead.v_lead, HOLD_LEAD_TAU)
+
+  def _gas(self, accel: float, v_ego: float) -> float:
+    gas = np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V) + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
+    gas -= self.cap_share * max(gas - self.cap_gas, 0.0)
+    return float(np.clip(gas, GLIDE_GAS, HOLD_GAS_MAX))
+
+  def _ramped(self, gas: float, last_gas: float, rise: float = HOLD_GAS_RISE) -> float:
+    return float(np.clip(gas, last_gas - GLIDE_GAS_RAMP * self.dt, last_gas + rise * self.dt))
+
+  def update(self, plan_accel: float, v_ego: float, v_set: float, hill: float, lead: FollowLead | None, last_gas: float,
+             cap_gas: float = HOLD_GAS_MAX) -> float | None:
+    """The gas for this frame, or None: the source's own path drives. plan_accel: the planner's request; hill: the hill term
+    (m/s^2, uphill positive); last_gas: the gas of the last frame, which this one starts from; cap_gas: the gas at the load cap."""
+    self.hill = self._low_pass(self.hill, hill, HOLD_HILL_TAU)
+    self.plan = self._low_pass(self.plan, plan_accel, HOLD_PLAN_TAU)
+    if lead is None or v_ego < HOLD_MIN_SPEED:
+      self.holding, self.settle_s, self.last_lead, self.v_lead = False, 0.0, None, None
+      return None
+    self._see_lead(lead)
+    self.cap_gas, self.cap_share = cap_gas, cap_share(lead, v_ego)
+    if (lead.ttc < HOLD_MIN_TTC or lead.d_rel < HOLD_MIN_TIME_GAP * v_ego or lead.closing > HOLD_CLOSING or
+        lead.a_lead < HOLD_LEAD_ACCEL):
+      self.holding, self.settle_s = False, 0.0
+      return None
+
+    speed_error = min(self.v_lead, v_set) - v_ego
+    if self.holding:
+      self.holding = HOLD_PLAN_MIN <= plan_accel <= HOLD_PLAN_MAX and abs(speed_error) <= HOLD_BAND
+    # adding gas for a negative plan behind a closing lead is the glide's job, so a hold never starts there
+    closing_down = plan_accel < 0.0 and lead.closing > 0.0
+    trim = HOLD_SPEED_GAIN * speed_error + HOLD_PLAN_GAIN * max(self.plan, 0.0)
+    wanted = self._gas(float(np.clip(trim, -HOLD_TRIM_MAX, HOLD_TRIM_MAX)), v_ego)
+    if not self.holding:
+      ready = (HOLD_PLAN_MIN_IN <= plan_accel <= HOLD_PLAN_MAX_IN and abs(speed_error) <= HOLD_BAND_IN and not closing_down and
+               lead.closing <= HOLD_CLOSING_IN and lead.a_lead >= HOLD_LEAD_ACCEL_IN and v_ego >= HOLD_MIN_SPEED_IN)
+      self.settle_s = self.settle_s + self.dt if ready else 0.0
+      if self.settle_s < HOLD_SETTLE_S:
+        if closing_down or plan_accel < HOLD_PLAN_MIN:
+          return None
+        return self._ramped(self._gas(plan_accel, v_ego), last_gas, HOLD_GAS_RISE if plan_accel <= HOLD_PLAN_MAX else GLIDE_GAS_RAMP)
+      self.holding, self.moving, self.settle_s, self.foot = True, False, 0.0, wanted
+    error = wanted - self.foot
+    if abs(error) > HOLD_STILL:
+      self.moving = True
+    elif abs(error) < HOLD_STILL_END:
+      self.moving = False
+    if self.moving:
+      step = max(HOLD_SLEW, abs(error) / HOLD_CATCH_UP_S) * self.dt
+      self.foot += float(np.clip(error, -step, step))
+    return self._ramped(self.foot, last_gas)

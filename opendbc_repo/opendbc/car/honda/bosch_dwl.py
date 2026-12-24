@@ -30,7 +30,8 @@ load. On the highway:
     it is pedal-up regen and light brake requests (regen-only below about -0.5 m/s^2 on route 00000005--252bea28c6)
 Safety: the mode reshapes only a plan the cruise candidate made (BoschLongitudinal passes active=False for any other plan
 source: a lead, the e2e model, a stop, or an unknown or stale source), so every non-cruise plan takes the stock gas/brake
-path unchanged, brake hold included. Within cruise plans, any slowdown deeper than the dead zone's own ask (a ceiling the
+path unchanged, brake hold included (behind a radar lead over 20 m/s bosch_lead_hold.py sends the gas of a lead or e2e plan
+that is not braking). Within cruise plans, any slowdown deeper than the dead zone's own ask (a ceiling the
 dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide, and the driver's pedals
 end the mode.
 """
@@ -198,6 +199,21 @@ LEAD_LOAD_EXIT = 0.08
 # coast into the request. A request at or below LEAD_SOFT_START_SKIP is sent in full at once (never delays a real brake).
 LEAD_SOFT_START_S = 0.5
 LEAD_SOFT_START_SKIP = -0.6
+# Hard-braking lead (route 00000038--ffd311547d seg 232, 2026-12-22: the lead braked at -2 and the first real brake went out about
+# 0.3 s late, 0.1 s of it from the -0.30 threshold and the rest from the soft start). While a radar lead closes and brakes this
+# hard the brake turns on at the stock edge's -0.20 and is sent in full. Enter and exit differ so aLeadK noise cannot chatter.
+HARD_LEAD_ACCEL = -1.5         # m/s^2, the lead's own accel
+HARD_LEAD_ACCEL_EXIT = -1.0
+HARD_LEAD_CLOSING = 0.5        # m/s
+HARD_LEAD_CLOSING_EXIT = 0.2
+
+
+def hard_lead(lead, active: bool) -> bool:
+  """lead (brake_onset.LeadBrake or None) is closing and braking hard; active: it was on the last frame."""
+  if lead is None:
+    return False
+  return bool(lead.a_lead <= (HARD_LEAD_ACCEL_EXIT if active else HARD_LEAD_ACCEL) and
+              lead.closing > (HARD_LEAD_CLOSING_EXIT if active else HARD_LEAD_CLOSING))
 
 
 def lead_soft_start(accel: float, elapsed_s: float) -> float:
@@ -274,6 +290,7 @@ HOLD_CONFIRM_S = 0.5
 DECLUTCH_VERSION = 2       # version 1 maps (four bins to 76 mph) are refused: the prior is used instead
 
 MODE_PASS, MODE_LOAD, MODE_GLIDE, MODE_RECOVER = "pass", "load", "glide", "recover"
+MODE_HOLD = "hold"  # steady throttle behind a lead (bosch_lead_hold.py); never set by DriveWithLoad itself
 
 
 def lockup_state(engine_rpm: float | None, v_ego: float) -> str:
@@ -562,9 +579,11 @@ class DriveWithLoad:
     self.mode = MODE_LOAD if load_max <= edge else MODE_RECOVER  # the tail of a push teaches the learner nothing either
     return float(np.clip(plan_force, 0.0, load_max)), False
 
-  def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool) -> tuple[float, bool]:
+  def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool,
+                         hard: bool = False) -> tuple[float, bool]:
     """(force target, brakes allowed) for a lead plan source (the cruise logic above never sees one). edge_braking: the brake
-    edge is on, so the edge keeps the decision until it releases. Below MIN_SPEED or off the pid state it is stock."""
+    edge is on, so the edge keeps the decision until it releases. hard: hard_lead(), the stock threshold instead of the band's.
+    Below MIN_SPEED or off the pid state it is stock."""
     self.lead_active = False
     if not (long_state == LongCtrlState.pid and v_ego >= MIN_SPEED):
       self.reset()
@@ -572,7 +591,7 @@ class DriveWithLoad:
       return plan_force, True
     self.lead_active = True
     self.recovering = self.braking = self.hold_braking = self.gliding_down = self.gliding = self.fast_glide = False
-    if edge_braking or plan_force < LEAD_BRAKE_FORCE:
+    if edge_braking or plan_force < (OVERSPEED_GLIDE_FORCE if hard else LEAD_BRAKE_FORCE):
       self.mode = MODE_PASS
       self.lead_loading = False
       return plan_force, True

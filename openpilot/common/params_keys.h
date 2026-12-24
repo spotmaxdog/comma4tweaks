@@ -185,6 +185,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DistanceNumbers", {PERSISTENT, BOOL, "1"}},
     {"BrightVideo", {PERSISTENT, BOOL, "1"}},
     {"StoplightTimer", {PERSISTENT, BOOL, "1"}},
+    {"GapMeter", {PERSISTENT, BOOL, "1"}},
+    {"SlowdownNotes", {PERSISTENT, BOOL, "1"}},
     {"HideLeadMarker", {PERSISTENT, BOOL, "1"}},
     {"LeadInfo", {PERSISTENT, BOOL, "0"}},
     {"LeadInfoMode", {PERSISTENT, INT, "2"}},

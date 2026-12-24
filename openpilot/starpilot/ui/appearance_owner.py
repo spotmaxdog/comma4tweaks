@@ -39,6 +39,8 @@ LABELS = {
   "DistanceNumbers": "Distance numbers (no units)",
   "BrightVideo": "Brighter driving video",
   "StoplightTimer": "Stoplight timer",
+  "GapMeter": "Seconds behind the car ahead",
+  "SlowdownNotes": "Why the car is slowing",
 }
 
 
@@ -67,7 +69,7 @@ class AppearanceOwner:
     keys = large if profile == Profile.LARGE else \
       ("DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus", "WheelBrakeLights",
        "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "AccelBarWidget", "ConfidenceNumber",
-       "DistanceNumbers", "BrightVideo", "StoplightTimer")
+       "DistanceNumbers", "BrightVideo", "StoplightTimer", "GapMeter", "SlowdownNotes")
     if profile == Profile.COMPACT and include_large:
       keys = ("DeveloperSidebar", *keys)
     rows = []

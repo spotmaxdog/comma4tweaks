@@ -226,6 +226,8 @@ class OnroadState:
   border_signals: BorderSignals | None = None
   stopped_duration_s: int | None = None
   light_stop_seconds: int | None = None
+  gap_seconds: float | None = None  # behind the car ahead, only while close (onroad_drive_notes.py)
+  slow_note: str | None = None
   reverse_driver_camera: bool = False
   reversing: bool = False
   stock_confidence_source_fresh: bool = False

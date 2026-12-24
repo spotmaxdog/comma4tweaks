@@ -42,6 +42,7 @@ from openpilot.starpilot.ui.onroad_cem_gauge import AetherGauge
 from openpilot.starpilot.ui.live_developer_sidebar import render_sidebar as render_live_sidebar
 from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, is_personality_notice, manual_slc_confirmation, slc_action_occludes
+from openpilot.starpilot.ui.onroad_drive_notes import gap_color, gap_text, notes_box
 from openpilot.starpilot.ui.onroad_light_stop_timer import clock_color, format_clock, pill_position, pill_size
 from openpilot.starpilot.ui.onroad_stopped_timer import duration_color, duration_text, timer_size
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
@@ -525,6 +526,7 @@ class OnroadView:
         self._ordered_widgets(content, state)
         if state.alert.size == AlertSize.NONE:
           self._light_stop_timer(state)
+          self._drive_notes(state)
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
       else:
@@ -547,6 +549,7 @@ class OnroadView:
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
           self._light_stop_timer(state)
+          self._drive_notes(state)
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
         if dock := getattr(self, 'dock', None):
@@ -697,6 +700,7 @@ class OnroadView:
         self._ordered_widgets(hud, state, driver_camera=driver_camera, stock_layer=stock_layer if use_stock else None, late_rail=late_rail)
         if state.alert.size == AlertSize.NONE and not driver_camera:
           self._light_stop_timer(state)
+          self._drive_notes(state)
         self._compact_model_source(source_rect, state)
       else:
         if state.alert.size == AlertSize.NONE and not driver_camera:
@@ -706,6 +710,7 @@ class OnroadView:
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
           self._light_stop_timer(state)
+          self._drive_notes(state)
         elif not driver_camera and compact_wheel_warning(state):
           self.compact_hud.render_steering_wheel(state)
         self._compact_model_source(source_rect, state)
@@ -797,6 +802,37 @@ class OnroadView:
     tx, ty = x + (width - measured.width) / 2, y + (height - measured.height) / 2
     self.fonts.draw(text, FontRole.BOLD, size, tx + 1, ty + 1, rl.Color(0, 0, 0, 170))
     self.fonts.draw(text, FontRole.BOLD, size, tx, ty, rl.Color(*clock_color(seconds), 255))
+
+  def _drive_notes(self, state: OnroadState) -> None:
+    """Seconds behind the car ahead and why the car is slowing, in one box at the top."""
+    parts = [] if state.gap_seconds is None else [(gap_text(state.gap_seconds), gap_color(state.gap_seconds))]
+    if state.slow_note:
+      parts.append((state.slow_note, (255, 255, 255)))
+    if not parts:
+      return
+    profile = str(self.fonts.profile)
+    x, y, room, height = notes_box(profile, self.projection_viewport[0] if self.projection_viewport else state.viewport_width)
+    stacked = profile != "large"
+    line, pad, space = (height / 2, 8, 0) if stacked else (height, 24, 32)
+    size = round(line * (0.8 if stacked else 0.66))
+    while True:
+      measured = [self.fonts.measure(text, FontRole.BOLD, size) for text, _ in parts]
+      width = (max if stacked else sum)([m.width for m in measured]) + space * (len(parts) - 1) + 2 * pad
+      if width <= room or size <= 12:
+        break
+      size -= 1
+    height = line * len(parts) if stacked else height
+    left = x + (room - width) / 2
+    if slc_action_occludes(self.fonts.profile, state, (left, y, left + width, y + height)):
+      return
+    rl.draw_rectangle_rounded(rl.Rectangle(left, y, width, height), 0.4, 12, rl.Color(0, 0, 0, 170))
+    across = left + pad
+    for i, ((text, color), m) in enumerate(zip(parts, measured, strict=True)):
+      tx = left + (width - m.width) / 2 if stacked else across
+      ty = y + (i * line if stacked else 0) + (line - m.height) / 2
+      self.fonts.draw(text, FontRole.BOLD, size, tx + 1, ty + 1, rl.Color(0, 0, 0, 170))
+      self.fonts.draw(text, FontRole.BOLD, size, tx, ty, rl.Color(*color, 255))
+      across += m.width + space
 
   @cached_property
   def status_edge(self) -> StatusEdge:

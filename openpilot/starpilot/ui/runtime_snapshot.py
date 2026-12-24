@@ -58,6 +58,7 @@ from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, Obser
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
                                                               positive, retaining_limit)
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
+from openpilot.starpilot.ui.onroad_drive_notes import GapMeter, SlowNote, slow_reason
 from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightStopTimer, light_stop_hard_ok, light_stop_qualifies
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert, turn_notice
@@ -400,6 +401,8 @@ class RuntimeSnapshotAdapter:
     self._turn_notice = None
     self._stopped_timer = StoppedTimer()
     self._light_stop_timer = LightStopTimer()
+    self._gap_meter = GapMeter()
+    self._slow_note = SlowNote()
     self._replay_stopped_history = False
     self._developer_metrics = DeveloperMetrics()
     self._developer_delay = None
@@ -469,6 +472,30 @@ class RuntimeSnapshotAdapter:
   def connectivity_allowed(self) -> bool:
     """Fresh effective offroad admission for connectivity setup, regardless of ignition."""
     return self.confirmed_offroad()
+
+  def _with_drive_notes(self, onroad, now_ns: int, started: bool, car, radar, plan, slc):
+    """Seconds behind the car ahead and why the car is slowing (onroad_drive_notes.py)."""
+    if not started or onroad.visual_preview is not None:
+      self._gap_meter.clear()
+      self._slow_note.clear()
+      return onroad
+    now_s, look = now_ns / 1e9, self._appearance_value
+    speed = _finite(car.vEgo) if car is not None else None
+    lead = radar.leadOne if radar is not None else None
+    gap = self._gap_meter.update(now_s, (float(lead.dRel), float(lead.yRel)) if lead is not None and lead.present else None, speed)
+    reason = None
+    if plan is not None:
+      set_kph = _finite(getattr(car, 'vCruise', None), positive=True) if car is not None else None
+      curve = onroad.curve
+      reason = slow_reason(_finite(plan.aTarget), bool(plan.shouldStop), str(plan.longitudinalPlanSource), onroad.force_stop,
+                           curve is not None and curve.applied and curve.controlling, speed,
+                           set_kph / 3.6 if set_kph is not None and set_kph < 255 else None,
+                           _finite(slc.effectiveCap) if slc is not None and slc.hasCeiling else None)
+    active = onroad.longitudinal_active and not onroad.longitudinal_overridden and car is not None and not car.standstill
+    note = self._slow_note.update(now_s, active, reason)
+    gap = gap if look.show_gap_meter else None
+    note = note if look.show_slowdown_notes else None
+    return onroad if gap is None and note is None else replace(onroad, gap_seconds=gap, slow_note=note)
 
   def _show_generic_slowdown(self, target: float | None, now_ns: int) -> bool:
     if target is None or target > -.30:
@@ -1117,6 +1144,7 @@ class RuntimeSnapshotAdapter:
               (getattr(ui, "replay_clock", None) is None or self._replay_stopped_history))
     if light_stop_seconds is not None:
       onroad = replace(onroad, light_stop_seconds=light_stop_seconds)
+    onroad = self._with_drive_notes(onroad, now_ns, started, display_car if display_car_valid else None, display_radar, display_plan, slc)
 
     ancillary_key = (bool(ui.started), int(ui.started_frame), confirmed_offroad)
     ancillary = self._onroad_view_ancillary if onroad_view_only else self._onroad_ancillary

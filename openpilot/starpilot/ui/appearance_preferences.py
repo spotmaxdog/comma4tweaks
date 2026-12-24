@@ -102,6 +102,8 @@ DEFAULTS = {
   "DistanceNumbers": True,
   "BrightVideo": True,
   "StoplightTimer": True,
+  "GapMeter": True,
+  "SlowdownNotes": True,
 }
 MAX_RAW_BYTES = 16
 # Superseded by the onroad customization document; read only to retire them.
@@ -189,6 +191,8 @@ class OnroadAppearance:
   show_distance_numbers: bool = True
   bright_video: bool = True
   show_stoplight_timer: bool = True
+  show_gap_meter: bool = True
+  show_slowdown_notes: bool = True
 
 
 def onroad_appearance(params: Any) -> OnroadAppearance:
@@ -222,4 +226,6 @@ def onroad_appearance(params: Any) -> OnroadAppearance:
     show_distance_numbers=values["DistanceNumbers"] is not False,
     bright_video=values["BrightVideo"] is not False,
     show_stoplight_timer=values["StoplightTimer"] is not False,
+    show_gap_meter=values["GapMeter"] is not False,
+    show_slowdown_notes=values["SlowdownNotes"] is not False,
   )

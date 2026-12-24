@@ -1,4 +1,4 @@
-"""Hard-braking radar lead (human_following.HardLeadPaths): pure python
+"""Hard-braking radar lead (human_following.HardLeadPaths) and the MPC start state while braking (bosch_a_upstream): pure python
 plus the upstream planner with the recording solver from test_bosch_a_toggles. No road evidence.
 
 Shapes from owner route 00000038--ffd311547d (2026-12-22): seg 232 t33-34, 11.7 m/s behind a lead braking at -3 at 18 m."""
@@ -106,6 +106,48 @@ class TestHardLeadPaths(unittest.TestCase):
     self.assertEqual(p.weights, {})
 
 
+class TestBrakingStartSpeed(unittest.TestCase):
+  def update(self, b, v_start=10.0, a=-1.5, v_ego=10.5, one=None):
+    return b.update(v_start, a, v_ego, radar_state(lead(v=6.0) if one is None else one))
+
+  def test_lifts_to_the_real_speed_over_half_a_second(self):
+    b = bosch_a_upstream.BrakingStartSpeed(0.05)
+    out = [self.update(b) for _ in range(15)]
+    self.assertAlmostEqual(out[0], 10.05)
+    self.assertAlmostEqual(out[-1], 10.5)
+    self.assertLessEqual(max(np.diff(out)), 0.0501)
+
+  def test_never_lowers_the_start_speed(self):
+    b = bosch_a_upstream.BrakingStartSpeed(0.05)
+    self.assertEqual([self.update(b, v_start=11.0) for _ in range(12)], [11.0] * 12)
+
+  def test_only_while_braking_for_a_closing_radar_lead(self):
+    for kw in (dict(a=-0.2), dict(a=0.5), dict(one=lead(v=10.2)), dict(one=lead(v=6.0, radar=False)), dict(one=NONE)):
+      b = bosch_a_upstream.BrakingStartSpeed(0.05)
+      self.assertEqual([self.update(b, **kw) for _ in range(12)], [10.0] * 12, kw)
+
+  def test_a_far_lead_closing_slowly_stays_a_coast(self):
+    # seg 131 t54.9: 37.4 m/s, lead 34.2 m/s at 86 m, not braking: the lift alone turned the coast into a -0.5 brake touch
+    far = SimpleNamespace(**{**lead().__dict__, 'dRel': 86.0, 'vLead': 34.2, 'vRel': -3.2, 'aLeadK': 0.0})
+    b = bosch_a_upstream.BrakingStartSpeed(0.05)
+    self.assertEqual([b.update(37.0, -0.4, 37.4, radar_state(far)) for _ in range(12)], [37.0] * 12)
+    # the same lead braking, or close, is urgent; it then stays so through noise
+    for change, noise in (({'aLeadK': -1.2}, {'aLeadK': -0.7}), ({'dRel': 30.0}, {'dRel': 40.0})):
+      b = bosch_a_upstream.BrakingStartSpeed(0.05)
+      for i in range(20):
+        far_now = SimpleNamespace(**{**far.__dict__, **(noise if i % 2 else change)})
+        out = b.update(37.0, -0.4, 37.4, radar_state(far_now))
+      self.assertAlmostEqual(out, 37.4)
+
+  def test_lets_go_gradually(self):
+    b = bosch_a_upstream.BrakingStartSpeed(0.05)
+    for _ in range(12):
+      self.update(b)
+    out = [self.update(b, one=NONE) for _ in range(12)]
+    self.assertGreaterEqual(min(np.diff(out)), -0.0501)
+    self.assertEqual(out[-1], 10.0)
+
+
 class TestPlanner(unittest.TestCase):
   def build(self, cp, cls=bosch_a_upstream.LongitudinalPlanner):
     with patch.object(mpc, 'AcadosOcpSolverCython', RecordingSolver):
@@ -116,9 +158,11 @@ class TestPlanner(unittest.TestCase):
       p = self.build(cp)
       self.assertIsNotNone(p.hard_lead_paths)
       self.assertIs(p.bosch_a_human[0], p.hard_lead_paths)
+      self.assertIsNotNone(p.braking_start_speed)
     for cp in (RADAR_OFF, *NOT_BOSCH_A):
       p = self.build(cp)
       self.assertIsNone(p.hard_lead_paths, cp)
+      self.assertIsNone(p.braking_start_speed, cp)
 
   def trace(self, p, frames=70, **kw):
     out = []
@@ -150,6 +194,16 @@ class TestPlanner(unittest.TestCase):
     new, old = self.build(ACCORD_HYBRID), self.build(ACCORD_HYBRID)
     old.bosch_a_human = (hf, *old.bosch_a_human[1:])
     np.testing.assert_array_equal(last(new, -1.0), last(old, -1.0))
+
+  def test_only_the_mpc_copy_of_the_speed_is_lifted(self):
+    p = self.build(ACCORD_HYBRID)
+    p.update(crawl_sm(0, v_ego=12.0, d_rel=20.0, v_lead=8.0))
+    for frame in range(1, 12):
+      p.v_desired_filter.x = 11.0
+      p.output_a_target = -1.5
+      p.update(crawl_sm(frame, v_ego=12.0, d_rel=20.0, v_lead=8.0))
+    self.assertAlmostEqual(float(p.mpc.x0[1]), 12.0, places=5)
+    self.assertLess(p.v_desired_filter.x, 11.2)
 
 
 if __name__ == '__main__':

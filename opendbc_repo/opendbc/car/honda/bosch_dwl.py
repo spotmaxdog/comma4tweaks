@@ -161,6 +161,21 @@ LEAD_LOAD_EXIT = 0.08
 # coast into the request. A request at or below LEAD_SOFT_START_SKIP is sent in full at once (never delays a real brake).
 LEAD_SOFT_START_S = 0.5
 LEAD_SOFT_START_SKIP = -0.6
+# Hard-braking lead (route 00000038--ffd311547d seg 232, 2026-12-22: the lead braked at -2 and the first real brake went out about
+# 0.3 s late, 0.1 s of it from the -0.30 threshold and the rest from the soft start). While a radar lead closes and brakes this
+# hard the brake turns on at the stock edge's -0.20 and is sent in full. Enter and exit differ so aLeadK noise cannot chatter.
+HARD_LEAD_ACCEL = -1.5         # m/s^2, the lead's own accel
+HARD_LEAD_ACCEL_EXIT = -1.0
+HARD_LEAD_CLOSING = 0.5        # m/s
+HARD_LEAD_CLOSING_EXIT = 0.2
+
+
+def hard_lead(lead, active: bool) -> bool:
+  """lead (brake_onset.LeadBrake or None) is closing and braking hard; active: it was on the last frame."""
+  if lead is None:
+    return False
+  return bool(lead.a_lead <= (HARD_LEAD_ACCEL_EXIT if active else HARD_LEAD_ACCEL) and
+              lead.closing > (HARD_LEAD_CLOSING_EXIT if active else HARD_LEAD_CLOSING))
 
 
 def lead_soft_start(accel: float, elapsed_s: float) -> float:
@@ -467,9 +482,11 @@ class DriveWithLoad:
     self.mode = MODE_LOAD
     return float(np.clip(plan_force, 0.0, self.cap)), False
 
-  def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool) -> tuple[float, bool]:
+  def update_lead_follow(self, plan_force: float, v_ego: float, long_state, edge_braking: bool,
+                         hard: bool = False) -> tuple[float, bool]:
     """(force target, brakes allowed) for a lead plan source (the cruise logic above never sees one). edge_braking: the brake
-    edge is on, so the edge keeps the decision until it releases. Below MIN_SPEED or off the pid state it is stock."""
+    edge is on, so the edge keeps the decision until it releases. hard: hard_lead(), the stock threshold instead of the band's.
+    Below MIN_SPEED or off the pid state it is stock."""
     self.lead_active = False
     if not (long_state == LongCtrlState.pid and v_ego >= MIN_SPEED):
       self.reset()
@@ -477,7 +494,7 @@ class DriveWithLoad:
       return plan_force, True
     self.lead_active = True
     self.recovering = self.braking = self.hold_braking = self.gliding_down = self.gliding = self.fast_glide = False
-    if edge_braking or plan_force < LEAD_BRAKE_FORCE:
+    if edge_braking or plan_force < (OVERSPEED_GLIDE_FORCE if hard else LEAD_BRAKE_FORCE):
       self.mode = MODE_PASS
       self.lead_loading = False
       return plan_force, True

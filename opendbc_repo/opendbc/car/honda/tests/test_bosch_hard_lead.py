@@ -1,7 +1,8 @@
 """How a brake starts behind a closing radar lead, through the real BoschLongitudinal (Accord, Drive with Load on): the onset
-relief fades out. No road evidence."""
+relief fades out, and behind a hard-braking lead the coast band's threshold and the first-touch ramp are skipped. No road evidence."""
 import pytest
 
+from opendbc.car.honda.bosch_dwl import HARD_LEAD_ACCEL, LEAD_BRAKE_FORCE, OVERSPEED_GLIDE_FORCE, hard_lead
 from opendbc.car.honda.brake_onset import LEAD_FADE_IN_S, LEAD_FADE_OUT_S, LeadBrake, LeadReliefFade
 from opendbc.car.honda.tests.test_bosch_lead_follow import DT, accord, run
 
@@ -58,3 +59,45 @@ def test_unknown_lead_is_byte_identical_to_no_call():
   accels = [0.0] * 20 + [-0.02 * i for i in range(90)] + [-1.8 + 0.03 * i for i in range(80)]
   told.set_lead_brake(None)
   assert run(plain, accels) == run(told, accels)
+
+
+def test_a_hard_lead_brakes_at_the_stock_threshold():
+  # 18 m/s: road load ~0.09, so -0.35 is force ~-0.26, between the stock threshold and the band's
+  assert LEAD_BRAKE_FORCE < -0.26 < OVERSPEED_GLIDE_FORCE
+  lon = accord()
+  assert not run(lon, [-0.35] * 30)[-1][3]
+  lon.set_lead_brake(HARD)
+  assert run(lon, [-0.35] * 2)[-1][3]
+  lon = accord()
+  lon.set_lead_brake(HARD)
+  assert not run(lon, [-0.2] * 30)[-1][3]  # still no brake above the stock threshold
+
+
+def test_a_hard_lead_gets_the_brake_in_full_at_once():
+  lon = accord()
+  run(lon, [0.0] * 20)
+  lon.set_lead_brake(HARD)
+  run(lon, [0.0] * 30)
+  first = next(f for f in run(lon, [-0.5] * 10) if f[3])
+  assert first[0] == pytest.approx(-0.5)
+  lon = accord()
+  run(lon, [0.0] * 20)
+  lon.set_lead_brake(NEAR)  # close but not braking hard: the ramp stays
+  assert next(f for f in run(lon, [-0.5] * 10) if f[3])[0] > -0.1
+
+
+def test_hard_lead_hysteresis():
+  assert not hard_lead(None, True)
+  assert hard_lead(LeadBrake(0.6, 9.0, HARD_LEAD_ACCEL), False)
+  assert not hard_lead(LeadBrake(0.6, 9.0, -1.4), False)
+  assert hard_lead(LeadBrake(0.3, 9.0, -1.1), True)
+  assert not hard_lead(LeadBrake(0.3, 9.0, -2.0), False)
+  assert not hard_lead(LeadBrake(0.6, 9.0, -0.9), True) and not hard_lead(LeadBrake(0.1, 9.0, -3.0), True)
+
+
+def test_a_hard_lead_never_brings_the_band_to_a_cruise_or_model_plan():
+  for source in ("cruise", "e2e", None):
+    lon = accord(source=source)
+    lon.set_lead_brake(HARD)
+    run(lon, [-0.1] * 40)
+    assert not lon.lead_follow_active

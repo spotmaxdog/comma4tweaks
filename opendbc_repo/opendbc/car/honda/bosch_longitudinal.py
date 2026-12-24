@@ -11,7 +11,7 @@ from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensation, LeadBrake, LeadReliefFade, OVERSHOOT_GAIN,
                                              OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
-                                           DriveWithLoad, lead_soft_start)
+                                           DriveWithLoad, hard_lead, lead_soft_start)
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -404,6 +404,7 @@ class BoschLongitudinal:
     self.cruise_source_s = 0.0
     self.dwl_active = False
     self.lead_follow_active = False  # a lead plan source, handled by DriveWithLoad.update_lead_follow (coast band, first-touch ramp)
+    self.lead_hard = False           # bosch_dwl.hard_lead of lead_brake: no coast band threshold and no first-touch ramp
     self.lead_soft_s = None          # s into the first-touch brake ramp; None = not ramping
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
@@ -482,6 +483,7 @@ class BoschLongitudinal:
   def set_lead_brake(self, lead: LeadBrake | None):
     """The closing radar lead from card (drive_with_load_caller.lead_brake); None: none, or unknown (nothing changes)."""
     self.lead_brake = lead
+    self.lead_hard = hard_lead(lead, self.lead_hard)
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
@@ -653,7 +655,7 @@ class BoschLongitudinal:
       if lead_follow:
         dwl_target, brakes_allowed = self.dwl.update_lead_follow(
           gas_pedal_force, CS.out.vEgo, actuators.longControlState,
-          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking))
+          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard)
       self.lead_follow_active = bool(lead_follow and self.dwl.lead_active)
       self.dwl_mode = self.dwl.mode
       if dwl_target != gas_pedal_force:
@@ -743,9 +745,9 @@ class BoschLongitudinal:
 
   def _update_lead_soft_start(self, was_braking: bool, stopping: bool):
     """First touch under a lead plan (bosch_dwl.lead_soft_start): a brake request that turns on ramps ACCEL_COMMAND in from zero
-    over LEAD_SOFT_START_S. Never while stopping, never for a request at or below LEAD_SOFT_START_SKIP, and a request that
-    gets harder mid-ramp ends it. Only the commanded accel moves; the brake edge and the gas are untouched."""
-    if not (self.lead_follow_active and self.bosch_braking) or stopping:
+    over LEAD_SOFT_START_S. Never while stopping or behind a hard-braking lead, never for a request at or below
+    LEAD_SOFT_START_SKIP, and a request that gets harder mid-ramp ends it. Only the commanded accel moves; the brake edge and the gas are untouched."""
+    if not (self.lead_follow_active and self.bosch_braking) or stopping or self.lead_hard:
       self.lead_soft_s = None
       return
     if self.lead_soft_s is None:

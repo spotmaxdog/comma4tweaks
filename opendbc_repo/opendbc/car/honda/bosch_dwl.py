@@ -169,14 +169,17 @@ HARD_LEAD_ACCEL = -1.5         # m/s^2, the lead's own accel
 HARD_LEAD_ACCEL_EXIT = -1.0
 HARD_LEAD_CLOSING = 0.5        # m/s
 HARD_LEAD_CLOSING_EXIT = 0.2
+HARD_LEAD_TTC = 15.0           # s, time to contact at or under this
+HARD_LEAD_TTC_EXIT = 21.0
 
 
 def hard_lead(lead, active: bool) -> bool:
-  """lead (brake_onset.LeadBrake or None) is closing and braking hard; active: it was on the last frame."""
+  """lead (brake_onset.LeadBrake or None) is closing, near in time and braking hard; active: it was on the last frame."""
   if lead is None:
     return False
   return bool(lead.a_lead <= (HARD_LEAD_ACCEL_EXIT if active else HARD_LEAD_ACCEL) and
-              lead.closing > (HARD_LEAD_CLOSING_EXIT if active else HARD_LEAD_CLOSING))
+              lead.closing > (HARD_LEAD_CLOSING_EXIT if active else HARD_LEAD_CLOSING) and
+              lead.ttc <= (HARD_LEAD_TTC_EXIT if active else HARD_LEAD_TTC))
 
 
 def lead_soft_start(accel: float, elapsed_s: float) -> float:

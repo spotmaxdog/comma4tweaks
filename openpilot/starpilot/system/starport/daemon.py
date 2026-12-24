@@ -249,7 +249,7 @@ def main() -> int:
   from openpilot.common.hardware import COMMA_HARDWARE
   placement = None
   if COMMA_HARDWARE:
-    os.setpriority(os.PRIO_PROCESS, 0, 0)
+    os.setpriority(os.PRIO_PROCESS, 0, 10)  # shares core 6 with controlsd (-5), whose 100 Hz loop goes first
     from openpilot.starpilot.system.starport.placement import RendererPlacement
     placement = RendererPlacement(idle=False, report=lambda event: print(json.dumps(event), flush=True))
     placement.start()

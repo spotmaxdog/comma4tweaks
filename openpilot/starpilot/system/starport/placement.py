@@ -2,7 +2,7 @@
 
 The renderer uses SCHED_IDLE on background cores 0-2: ordinary driving work
 always preempts it, and it cannot compete on the controls/model cores 3-7.
-Transport retains its existing normal scheduling on core 6. Every renderer
+Transport runs with normal scheduling on core 6, nice 10 so that controlsd there goes first. Every renderer
 thread inherits the idle policy; affinity is maintained for later driver threads
 and for CPU power-state changes.
 """

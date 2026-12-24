@@ -434,11 +434,13 @@ class LongitudinalPlanner:
     # D-080/implausible-drop (a2 seg 50): the MPC and the enhancement's stock-feel law read the same bounded leads.
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
+    camera_model = qualified_model_leads(sm, sample_now_ns, self.model_lead_history)
+    self.bosch_a_long.camera_model = camera_model  # a standing lead must stand for the camera too (standing_lead); None: no lift
     self.mpc.update(planner_radar_state, personality=personality,
                     follow_seconds=follow if follow is not None else profile_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
                     extra_stopped_gap_m=stopped_gap, stop_compensation_m=compensation,
-                    stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
+                    stop_line_m=self.force_stop_plan.obstacle_m, modelV2=camera_model)
 
     # MPC has selected the actual follow time for this model cycle. Its solve
     # does not use the Curve cruise cap, so a provider may now evaluate the

@@ -14,6 +14,7 @@ below are inert on every other car (the subclass then runs the pinned update() u
   any Bosch-A Honda with the radar on.
 - Stopped-lead shift (StoppedLeadShift): taken back while the lead brakes hard, same cars.
 - Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
+- Camera model for Stock Brake Feel (camera_model): the model frame the pinned update() qualified for the lead paths, or None.
 """
 import numpy as np
 
@@ -177,6 +178,14 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     if long_tuning_active(CP) and self.bosch_a_model_leads is not None:
       self.hard_lead_paths = human_following.HardLeadPaths(self.mpc.process_lead, NewbornLeadHold())
       self.bosch_a_human = (self.hard_lead_paths, *self.bosch_a_human[1:])
+    if self.bosch_a_long is not None and self.bosch_a_model_leads is not None:
+      qualified_model_leads = self.bosch_a_human[2]
+
+      def camera_model_leads(sm, now_ns, history=None):
+        # the pinned update() asks for it once per frame, before bosch_a_long.lead() and step()
+        self.bosch_a_long.camera_model = qualified_model_leads(sm, now_ns, history)
+        return self.bosch_a_long.camera_model
+      self.bosch_a_human = (*self.bosch_a_human[:2], camera_model_leads, *self.bosch_a_human[3:])
 
   def _dead_zone_error(self, sm, v_cruise, v_ego):
     """cruise_deadband.error for this frame, as the in-tree edit computed it (active outside reset_state)."""
@@ -192,6 +201,8 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     self._frame_sm = sm
     self._frame_speed_error = None
     self._frame_set_speed = False
+    if self.bosch_a_long is not None:
+      self.bosch_a_long.camera_model = None  # never last frame's
     if self.stopped_lead_shift is not None:
       self.mpc.stopped_lead_shift_m = self.stopped_lead_shift.update(sm['radarState'])
     if self.hard_lead_paths is not None:

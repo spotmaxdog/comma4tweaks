@@ -8,7 +8,8 @@ from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel, coast_prior
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
-from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation, OVERSHOOT_GAIN, OVERSHOOT_TAU_S
+from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensation, LeadBrake, LeadReliefFade, OVERSHOOT_GAIN,
+                                             OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, lead_soft_start)
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
@@ -373,6 +374,9 @@ class BoschLongitudinal:
     onset_gain, onset_tau, *onset_cap = BRAKE_ONSET_CALIB.get(cp.carFingerprint, (OVERSHOOT_GAIN, OVERSHOOT_TAU_S))
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL, gain=onset_gain, tau_s=onset_tau, **(
       {"max_relief": onset_cap[0]} if onset_cap else {})) if bosch_a else None
+    # The closing radar lead (or None), handed in with the plan source below; it fades the onset relief out (LeadReliefFade)
+    self.lead_brake: LeadBrake | None = None
+    self.lead_relief_fade = LeadReliefFade(2 * DT_CTRL)
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     # the Accord keeps its extra brake down to a crawl (bosch_low_speed_brake.V_HOLD_MIN); every other car as before
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL, hold_to_crawl=cp.carFingerprint == CAR.HONDA_ACCORD) if bosch_a else None
@@ -475,6 +479,10 @@ class BoschLongitudinal:
   def set_plan_source(self, source: str | None):
     self.plan_source = source
 
+  def set_lead_brake(self, lead: LeadBrake | None):
+    """The closing radar lead from card (drive_with_load_caller.lead_brake); None: none, or unknown (nothing changes)."""
+    self.lead_brake = lead
+
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
     if self.coast_enabled and self.coast_learner is not None:
@@ -567,7 +575,7 @@ class BoschLongitudinal:
     if self.brake_onset is not None:
       self.accel = self.brake_onset.update(self.accel, active=bool(
         CC.longActive and actuators.longControlState == LongCtrlState.pid and
-        not CS.out.gasPressed and not CS.out.brakePressed))
+        not CS.out.gasPressed and not CS.out.brakePressed), keep=self.lead_relief_fade.update(self.lead_brake, self.accel))
     if self.low_speed_brake is not None:
       lcs = actuators.longControlState
       self.accel = self.low_speed_brake.update(target, self.accel, CS.out.aEgo, CS.out.vEgo,

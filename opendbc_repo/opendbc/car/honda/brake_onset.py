@@ -18,6 +18,10 @@ most the cap. The relief fades out for commands approaching full braking so a
 maximum brake request is always sent as asked.
 """
 
+import math
+
+import numpy as np
+
 from opendbc.car.honda.values import CAR
 
 # Fit C 0.4..0.5; 0.35 keeps a margin toward under-compensation.
@@ -44,6 +48,42 @@ BRAKE_ONSET_CALIB = {
 }
 
 
+# Relief behind a closing radar lead (route 00000038--ffd311547d seg 232, 2026-12-22: 0.21 m/s^2 on average, 0.29 at most, taken off the brake for 1.5 s
+# while the lead braked at -3; the car stopped 2.0 m behind it). Full at the second value of each pair, none at the first,
+# the smallest of the three counts. Known only when the caller passes a lead (LeadBrake); without one nothing changes.
+LEAD_FADE_CLOSING = 0.5          # m/s
+LEAD_FADE_TTC_S = (4.0, 6.0)     # s
+LEAD_FADE_ACCEL = (-1.5, -1.0)   # m/s^2, the lead's own accel
+LEAD_FADE_REQUEST = (-1.0, -0.6)  # m/s^2, our request
+# How fast the share of relief may move: with at most 0.3 m/s^2 of relief (Accord) taking it away adds at most 0.75 m/s^3
+LEAD_FADE_OUT_S = 0.4            # s, full to none
+LEAD_FADE_IN_S = 1.0             # s, none to full
+
+
+class LeadBrake:
+  """The closing radar lead as the car controller sees it (drive_with_load_caller.lead_brake)."""
+  __slots__ = ("closing", "ttc", "a_lead")
+
+  def __init__(self, closing: float, ttc: float, a_lead: float):
+    self.closing, self.ttc, self.a_lead = closing, ttc, a_lead
+
+
+class LeadReliefFade:
+  """The share (0..1) of the onset relief to keep; rate limited, so the command never steps when a lead turns urgent."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.keep = 1.0
+
+  def update(self, lead: LeadBrake | None, accel: float) -> float:
+    want = 1.0
+    if lead is not None and lead.closing > LEAD_FADE_CLOSING:
+      want = min(float(np.interp(x, bp, (0.0, 1.0))) for x, bp in
+                 ((lead.ttc, LEAD_FADE_TTC_S), (lead.a_lead, LEAD_FADE_ACCEL), (accel, LEAD_FADE_REQUEST)))
+    if math.isfinite(want):
+      self.keep = min(max(want, self.keep - self.dt / LEAD_FADE_OUT_S), self.keep + self.dt / LEAD_FADE_IN_S)
+    return self.keep
+
+
 class BrakeOnsetCompensation:
   def __init__(self, dt: float, gain: float = OVERSHOOT_GAIN, tau_s: float = OVERSHOOT_TAU_S,
                max_relief: float = MAX_RELIEF_MPS2):
@@ -56,7 +96,8 @@ class BrakeOnsetCompensation:
     self.state = None
     self.relief = 0.0
 
-  def update(self, accel: float, active: bool) -> float:
+  def update(self, accel: float, active: bool, keep: float = 1.0) -> float:
+    """keep: the share of the relief to apply (LeadReliefFade)."""
     braking = min(accel, 0.0)
     if not active or self.state is None:
       self.state = braking
@@ -72,7 +113,7 @@ class BrakeOnsetCompensation:
         relief = 0.0
       elif accel < FADE_START_MPS2:
         relief *= (accel - FADE_END_MPS2) / (FADE_START_MPS2 - FADE_END_MPS2)
-      out = accel + max(relief, 0.0)
+      out = accel + max(relief * keep, 0.0)
     self.relief = out - accel
     # The filter follows what the ECU was actually asked for.
     self.state += self.alpha * (min(out, 0.0) - self.state)

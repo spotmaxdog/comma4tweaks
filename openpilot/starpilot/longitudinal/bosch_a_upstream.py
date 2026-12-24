@@ -2,17 +2,21 @@
 
 upstream/planner.py is pinned by its sha256 in upstream/provenance.json (tests/test_planner_selection.py), so every
 project change to the planner's arithmetic lives here as a subclass instead. planner_selection.run_selected swaps this
-class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). Two additions,
-both inert on every other car (the subclass then runs the pinned update() untouched):
+class into upstream.plannerd when the owner runs the upstream planner (UseStarPilotLongitudinalPlanner = 0). The additions
+below are inert on every other car (the subclass then runs the pinned update() untouched):
 
 - Drive with Load cruise dead zone (cruise_deadband.py): the pinned update() calls get_cruise_accel for the cruise
   candidate; while the dead zone is enabled that call is routed through speed_error=cruise_deadband.error(...), computed
   once per frame (the engage-init call reuses it), exactly as the in-tree edit did.
 - MPC start speed floor (below): the MPC's start speed is lifted for the crawl; the planner's own filter is not touched.
+- Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
 """
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.starpilot.longitudinal import human_following
+from openpilot.starpilot.longitudinal.bosch_a_toggles import long_tuning_active
+from openpilot.starpilot.longitudinal.honda_bosch_a_long import NewbornLeadHold
 from openpilot.starpilot.longitudinal.upstream import planner as _upstream
 from openpilot.starpilot.longitudinal.cruise_deadband import CruiseDeadband, enabled_for as cruise_deadband_enabled
 
@@ -94,6 +98,11 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
         v = floor_start_speed(v, sm['carState'].vEgo, sm['radarState'].leadOne)
       stock_set_cur_state(v, a)
     self.mpc.set_cur_state = set_cur_state
+    # the pinned update() asks element 0 of this tuple for the lead paths
+    self.hard_lead_paths = None
+    if long_tuning_active(CP) and self.bosch_a_model_leads is not None:
+      self.hard_lead_paths = human_following.HardLeadPaths(self.mpc.process_lead, NewbornLeadHold())
+      self.bosch_a_human = (self.hard_lead_paths, *self.bosch_a_human[1:])
 
   def _dead_zone_error(self, sm, v_cruise, v_ego):
     """cruise_deadband.error for this frame, as the in-tree edit computed it (active outside reset_state)."""
@@ -108,6 +117,8 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     # gains new ones with each upstream merge, and a fixed list here would crash the planner on the Accord
     self._frame_sm = sm
     self._frame_speed_error = None
+    if self.hard_lead_paths is not None:
+      self.hard_lead_paths.frame(sm['radarState'], sm['carState'].aEgo, sm['carState'].vEgo, sm['modelV2'])
     stock_get_cruise_accel = _upstream.get_cruise_accel
 
     def get_cruise_accel(e2e, v_cruise, v_ego, *args, **kwargs):

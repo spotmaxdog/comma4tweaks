@@ -1,5 +1,5 @@
 """Planner cruise dead zone (cruise_deadband.py): band parity with the car side, ramps, ceilings."""
-from opendbc.car.honda.bosch_dwl import MPH, RECOVER_END_TOL, SEEK_GAIN, SEEK_MAX, band_for, deadband_cruise_request
+from opendbc.car.honda.bosch_dwl import EDGE_BAND_FRACTIONS, EDGE_REQUEST, MPH, RECOVER_END_TOL, SEEK_GAIN, SEEK_MAX, band_for, deadband_cruise_request
 from openpilot.starpilot.longitudinal.cruise_deadband import RAMP_RATE, RECOVER_GAIN, CruiseDeadband
 
 DT = 0.05
@@ -20,8 +20,11 @@ def test_seek_under_set_and_zero_above_it_inside_band():
     for over in (0.0, band.above / 2, band.above - 0.05):
       assert _settle(CruiseDeadband(True, "narrow"), v_set, v_set + over) == 0.0
     # under it: the seek, SEEK_GAIN per m/s, at most SEEK_MAX
-    short = band.below - 0.05
+    # (on the highway only down to where the ask for the edge load begins, bosch_dwl.edge_request)
+    short = (EDGE_BAND_FRACTIONS[0] * band.below if band.highway else band.below) - 0.05
     assert abs(_settle(CruiseDeadband(True, "narrow"), v_set, v_set - short) - min(SEEK_MAX, SEEK_GAIN * short)) < 1e-9
+    if band.highway:
+      assert abs(_settle(CruiseDeadband(True, "narrow"), v_set, v_set - band.below + 0.05) - EDGE_REQUEST) < 1e-9
     assert abs(_settle(CruiseDeadband(True, "narrow"), v_set, v_set - 0.2) - SEEK_GAIN * 0.2) < 1e-9
 
 

@@ -7,6 +7,7 @@ band, or above 55 mph set the highway band of the chosen profile), so the car ho
 Outside it the request is graduated, never a step:
 
   under the set speed     the seek: SEEK_GAIN per m/s short, up to SEEK_MAX (the car caps the load at the lockup point)
+  near the band bottom    highway: more, enough to reach the load just under the lockup point (edge_request)
   set speed .. band top   0: the car holds its load and the speed drifts
   below the band          RECOVER_GAIN * the error to the set speed, until RECOVER_END_TOL short of it
   above the band          OVERSPEED_GAIN * the overspeed beyond the band, no deeper than OVERSPEED_MAX_DECEL
@@ -20,7 +21,7 @@ and the planner still takes the lowest candidate, so any lead or curve braking p
 slowed by the ramp here.
 """
 from opendbc.car.honda.bosch_dwl import (DEADBAND_OVERSPEED_GAIN, DEADBAND_OVERSPEED_MAX_DECEL, MIN_SPEED, RECOVER_END_TOL,
-                                           band_for, deadband_cruise_request)
+                                           band_for, deadband_cruise_request, edge_request)
 from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from opendbc.car.honda.values import CAR
 from openpilot.starpilot.car.honda.longitudinal import DRIVE_WITH_LOAD_FLAG, read_drive_with_load
@@ -78,7 +79,7 @@ class CruiseDeadband:
       self.recovering = True
     elif error <= RECOVER_END_TOL:
       self.recovering = False
-    request = deadband_cruise_request(-error, band)
+    request = max(deadband_cruise_request(-error, band), edge_request(-error, band)) if error > 0.0 else deadband_cruise_request(-error, band)
     if self.recovering:
       return max(RECOVER_GAIN * error, request)
     return request

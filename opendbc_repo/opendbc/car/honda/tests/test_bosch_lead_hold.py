@@ -5,7 +5,7 @@ import pytest
 
 from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS
 from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_RISE, HOLD_MIN_SPEED, HOLD_SLEW, HOLD_STILL, LEAD_GAS_LESS,
-                                               FollowLead, LeadHold, cap_share)
+                                               FollowLead, LeadHold, cap_gas, cap_share)
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.honda.tests.test_bosch_lead_follow import DT, accord, frame
 
@@ -34,6 +34,10 @@ def drive(lon, accel=0.0, who=STEADY, s=0.02, v=V, v_set=33.0, state="pid", gas=
   for _ in range(max(1, round(s / DT))):
     out = lon.update(cc, cs, accel)
   return out
+
+
+def gas_at_the_cap(lon, v=V):
+  return cap_gas(v, lon.dwl.cap, get_honda_bosch_wind_brake_mps2(v))
 
 
 def held(source="lead0", accel=0.05, **kw):
@@ -166,7 +170,7 @@ def test_a_negative_plan_behind_a_closing_lead_glides_and_never_starts_a_hold():
 def test_behind_a_near_lead_the_gas_stays_under_the_load_cap(source):
   lon = car(source)
   drive(lon, 0.8, lead(closing=-1.0), s=5.0)
-  capped, cap = lon.gas, lon._lookup_gas(lon.dwl.cap)
+  capped, cap = lon.gas, gas_at_the_cap(lon)
   assert lon.dwl_mode == MODE_HOLD and capped == pytest.approx(cap, abs=1.0)
   # a lead that pulls away or is far ahead does not hold the car back, and without one there is no cap
   for who in (lead(closing=-3.1), lead(gap=3.1 * V), None):
@@ -181,12 +185,39 @@ def test_the_load_cap_is_drive_with_loads_own_and_only_for_the_highway():
   before = lon.gas
   lon.dwl.declutch.est = [0.30] * len(lon.dwl.declutch.est)  # what the car learned
   drive(lon, 0.8, s=5.0)
-  assert lon.gas < before - 30.0 and lon.gas == pytest.approx(lon._lookup_gas(lon.dwl.cap), abs=1.0)
+  assert lon.gas < before - 30.0 and lon.gas == pytest.approx(gas_at_the_cap(lon), abs=1.0)
   for kw in (dict(v=24.0, v_set=24.0), dict(v=20.0)):  # a city set speed; too slow for direct drive to matter
     lon = car()
     lon.dwl.declutch.est = [0.30] * len(lon.dwl.declutch.est)
     drive(lon, 0.8, lead(gap=40.0, v=kw["v"]), s=5.0, **kw)
-    assert lon.gas > lon._lookup_gas(lon.dwl.cap) + 50.0
+    assert lon.gas > gas_at_the_cap(lon, kw["v"]) + 50.0
+
+
+def test_the_load_cap_does_not_move_with_the_learned_factors():
+  # through the lookup it did: 229 gas at a factor of 0.3, 381 at 0.85, where the engine has long left direct drive
+  sent = []
+  for factors in ((0.3, 0.1), (0.55, 0.1), (0.85, 0.1), (1.0, 1.0)):  # the last: a fresh install
+    lon = car()
+    lon.set_factors(*factors)
+    drive(lon, 0.8, lead(closing=-1.0), s=5.0)
+    sent.append(lon.gas)
+  assert max(sent) - min(sent) < 1.0 and flat_gas() + 50.0 < sent[0] < 330.0
+
+
+@pytest.mark.parametrize("source", ["lead0", "e2e"])
+@pytest.mark.parametrize("who", [lead(a=-0.8), lead(closing=1.4), lead(gap=35.0, closing=0.1)])
+def test_no_more_gas_when_the_lead_ends_the_hold_by_slowing(source, who):
+  for accel in (0.12, 0.2, 0.3):  # the planner still asks for speed: it has not seen the lead slow down yet
+    lon = held(source, accel)
+    last = lon.gas
+    for _ in range(100):
+      gas = drive(lon, accel, who)[1]
+      assert gas <= max(last, GLIDE_GAS) + 1e-6
+      last = gas
+    assert not lon.lead_hold.holding
+    # the lead goes on again: the gas comes back, at the ramp's rate, to what its new speed needs
+    back = [drive(lon, accel, lead(closing=-0.5))[1] for _ in range(100)]
+    assert max(b - a for a, b in zip([last] + back, back)) <= GLIDE_GAS_RAMP * DT + 1e-6 and back[-1] > 80.0
 
 
 def test_the_load_cap_fades_and_never_steps():

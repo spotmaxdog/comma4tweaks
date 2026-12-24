@@ -62,9 +62,12 @@ HOLD_GAS_RISE = 100.0      # gas units per s (0.2 m/s^3) into the hold and on th
 # on lead and e2e plans). Behind a lead the gas stays under Drive with Load's own cap (bosch_dwl.load_cap: 85-95 % of the learned
 # declutch force), which only opens the gap. It fades out over these ranges where the lead no longer holds the car back (it pulls
 # away, or is far ahead), so following traffic up to speed is not held back for long, and below highway speed. No radar lead: no cap.
+# The cap is a force; the gas for it comes from this file's own map (cap_gas), not from the lookup: the lookup's gas for one force
+# follows the learned gas factor (0.3-0.85 over that drive), and with it the time past kickout went 3.4 -> 6.9 min, no better than no cap
 CAP_PULL_AWAY = (2.0, 3.0)  # m/s the lead is faster
 CAP_TIME_GAP = (2.5, 3.0)   # s
 CAP_SPEED = (20.0, 22.0)    # m/s
+CAP_WIND_FACTOR = 0.1       # the wind factor this car had saved when its declutch force was measured; a fresh install starts at 1.0
 # a lead that jumps this much between two frames is another car
 NEW_LEAD_DISTANCE = 4.0    # m
 NEW_LEAD_SPEED = 3.0       # m/s
@@ -77,6 +80,21 @@ class FollowLead:
 
   def __init__(self, d_rel: float, v_lead: float, closing: float, ttc: float, a_lead: float):
     self.d_rel, self.v_lead, self.closing, self.ttc, self.a_lead = d_rel, v_lead, closing, ttc, a_lead
+
+
+def flat_gas(v_ego: float) -> float:
+  """The gas that holds this speed on a flat road behind a lead."""
+  return float(np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V)) - LEAD_GAS_LESS
+
+
+def cap_gas(v_ego: float, cap: float, wind_brake: float) -> float:
+  """The gas at the load cap (net force, m/s^2) whatever the learned factors are. wind_brake: the model's full wind at this speed."""
+  return float(np.clip(flat_gas(v_ego) + GAS_PER_ACCEL * (cap - CAP_WIND_FACTOR * wind_brake), GLIDE_GAS, HOLD_GAS_MAX))
+
+
+def lead_slows(lead: FollowLead | None) -> bool:
+  """The car ahead closes in or brakes: no time to press the gas further."""
+  return lead is not None and (lead.closing > 0.0 or lead.a_lead < HOLD_LEAD_ACCEL)
 
 
 def cap_share(lead: FollowLead, v_ego: float) -> float:
@@ -112,7 +130,7 @@ class LeadHold:
     self.v_lead = self._low_pass(self.v_lead, lead.v_lead, HOLD_LEAD_TAU)
 
   def _gas(self, accel: float, v_ego: float) -> float:
-    gas = np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V) - LEAD_GAS_LESS + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
+    gas = flat_gas(v_ego) + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
     gas -= self.cap_share * max(gas - self.cap_gas, 0.0)
     return float(np.clip(gas, GLIDE_GAS, HOLD_GAS_MAX))
 

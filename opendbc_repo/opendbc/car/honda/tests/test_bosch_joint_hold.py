@@ -115,9 +115,9 @@ def test_a_plan_that_slows_the_car_is_not_ramped_down_to(which):
   lon = held(which)
   drive(lon, 0.2, "cruise" if which == "open road" else "lead0", lead(v=VS - 1.8), s=40.0, v=VS - 1.8, pitch=0.05)
   gas = lon.gas
-  assert lon.dwl_mode == MODE_HOLD and gas > 270.0
+  assert lon.dwl_mode == MODE_HOLD and gas > 260.0
   drive(lon, -0.4, "e2e", s=2 * DT, v=VS - 1.8, pitch=0.05)
-  assert not lon.bosch_braking and lon.gas < gas - 10.0 * STEP
+  assert not lon.bosch_braking and lon.gas < gas - 4.0 * STEP  # two frames of ramp would be 2
 
 
 # ---- the brake

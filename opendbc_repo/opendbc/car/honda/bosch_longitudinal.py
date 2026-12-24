@@ -12,7 +12,7 @@ from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensa
                                              OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
-from opendbc.car.honda.bosch_lead_hold import HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, FollowLead, LeadHold
+from opendbc.car.honda.bosch_lead_hold import HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, FollowLead, LeadHold, cap_gas, lead_slows
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -716,7 +716,8 @@ class BoschLongitudinal:
         # the source's band above is not braking: the gas may be held. The deeper of the plan and its shaped copy decides. Never
         # on a frame of the open road's hold: that one needs a cruise plan, which has no lead
         held_gas = self.lead_hold.update(min(target, self.accel), CS.out.vEgo, v_set, hill_brake, self.follow_lead,
-                                         self.bosch_last_gas, self._lookup_gas(self.dwl.cap) if self.dwl.band.highway else HOLD_GAS_MAX)
+                                         self.bosch_last_gas,
+                                         cap_gas(CS.out.vEgo, self.dwl.cap, wind_brake_mps2) if self.dwl.band.highway else HOLD_GAS_MAX)
         if held_gas is not None:
           self.dwl_mode = MODE_HOLD
       else:
@@ -805,6 +806,10 @@ class BoschLongitudinal:
       ramped = min(self.gas, self.bosch_last_gas + ramp)
       if self.hold_release and target >= HOLD_PLAN_MIN:
         ramped = max(ramped, self.bosch_last_gas - ramp)
+      if self.hold_release and lead_slows(self.follow_lead):
+        # a lead that starts to brake ends the hold while the plan is still positive: the lookup's gas for that plan is far above
+        # the held one (119 -> 244 in half a second), so the car would surge at it and then brake
+        ramped = min(ramped, max(self.bosch_last_gas, GLIDE_GAS))
       self.hold_release = self.hold_release and CC.longActive and ramped != self.gas
       self.gas = ramped
     stopping = self.stopping_flag(actuators.longControlState)

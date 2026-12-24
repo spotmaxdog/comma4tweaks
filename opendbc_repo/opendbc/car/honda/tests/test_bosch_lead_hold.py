@@ -5,7 +5,7 @@ import pytest
 
 from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS
 from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_BP, HOLD_GAS_RISE, HOLD_GAS_V, HOLD_MIN_SPEED, HOLD_SLEW,
-                                               HOLD_STILL, FollowLead, LeadHold)
+                                               HOLD_STILL, FollowLead, LeadHold, cap_share)
 from opendbc.car.honda.tests.test_bosch_lead_follow import DT, accord, frame
 
 V = 30.0
@@ -158,6 +158,44 @@ def test_a_negative_plan_behind_a_closing_lead_glides_and_never_starts_a_hold():
     for _ in range(100):
       assert drive(lon, -0.03, lead(closing=0.4), s=0.04)[1] <= max(GLIDE_GAS, lon.bosch_last_gas)
     assert lon.dwl_mode == MODE_GLIDE and lon.gas == GLIDE_GAS
+
+
+@pytest.mark.parametrize("source", ["lead0", "e2e"])
+def test_behind_a_near_lead_the_gas_stays_under_the_load_cap(source):
+  lon = car(source)
+  drive(lon, 0.8, lead(closing=-1.0), s=5.0)
+  capped, cap = lon.gas, lon._lookup_gas(lon.dwl.cap)
+  assert lon.dwl_mode == MODE_HOLD and capped == pytest.approx(cap, abs=1.0)
+  # a lead that pulls away or is far ahead does not hold the car back, and without one there is no cap
+  for who in (lead(closing=-3.1), lead(gap=3.1 * V), None):
+    lon = car(source)
+    drive(lon, 0.8, who, s=5.0)
+    assert lon.gas > cap + 20.0
+
+
+def test_the_load_cap_is_drive_with_loads_own_and_only_for_the_highway():
+  lon = car()
+  drive(lon, 0.8, s=5.0)
+  before = lon.gas
+  lon.dwl.declutch.est = [0.30] * len(lon.dwl.declutch.est)  # what the car learned
+  drive(lon, 0.8, s=5.0)
+  assert lon.gas < before - 30.0 and lon.gas == pytest.approx(lon._lookup_gas(lon.dwl.cap), abs=1.0)
+  for kw in (dict(v=24.0, v_set=24.0), dict(v=20.0)):  # a city set speed; too slow for direct drive to matter
+    lon = car()
+    lon.dwl.declutch.est = [0.30] * len(lon.dwl.declutch.est)
+    drive(lon, 0.8, lead(gap=40.0, v=kw["v"]), s=5.0, **kw)
+    assert lon.gas > lon._lookup_gas(lon.dwl.cap) + 50.0
+
+
+def test_the_load_cap_fades_and_never_steps():
+  shares = [cap_share(lead(closing=-0.01 * i), V) for i in range(400)]
+  assert shares[0] == 1.0 and shares[-1] == 0.0 and all(0.0 <= a - b < 0.02 for a, b in zip(shares, shares[1:]))
+  lon = car()
+  drive(lon, 0.8, None, s=5.0)
+  gas = [lon.gas]
+  for _ in range(100):  # another car cuts in: the gas comes down to the cap at the glide's rate
+    gas.append(drive(lon, 0.8, lead(closing=-1.0))[1])
+  assert gas[-1] < gas[0] - 20.0 and min(b - a for a, b in zip(gas, gas[1:])) >= -GLIDE_GAS_RAMP * DT - 1e-6
 
 
 def test_the_learners_are_frozen_while_holding():

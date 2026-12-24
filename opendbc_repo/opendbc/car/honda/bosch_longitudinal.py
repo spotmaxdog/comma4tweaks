@@ -12,7 +12,7 @@ from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensa
                                              OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
-from opendbc.car.honda.bosch_lead_hold import HOLD_MIN_SPEED, FollowLead, LeadHold
+from opendbc.car.honda.bosch_lead_hold import HOLD_GAS_MAX, HOLD_MIN_SPEED, FollowLead, LeadHold
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -484,6 +484,10 @@ class BoschLongitudinal:
         self.hold_release = False
         self.dwl_mode = MODE_PASS
 
+  def _lookup_gas(self, force: float) -> float:
+    """The gas the lookup gives for this net force (no launch window: highway speeds only)."""
+    return float(np.interp((force + self.gas_alpha) * self.bosch_gas_factor, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+
   def set_plan_source(self, source: str | None):
     self.plan_source = source
 
@@ -676,7 +680,7 @@ class BoschLongitudinal:
       if (lead_follow or e2e_follow) and not brakes_allowed:
         # the source's band above is not braking: the gas may be held. The deeper of the plan and its shaped copy decides
         hold_gas = self.lead_hold.update(min(target, self.accel), CS.out.vEgo, CC.hudControl.setSpeed, hill_brake, self.follow_lead,
-                                         self.bosch_last_gas)
+                                         self.bosch_last_gas, self._lookup_gas(self.dwl.cap) if self.dwl.band.highway else HOLD_GAS_MAX)
       else:
         self.lead_hold.reset()
       if hold_gas is not None:

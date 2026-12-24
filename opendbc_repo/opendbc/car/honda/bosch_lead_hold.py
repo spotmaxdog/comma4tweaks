@@ -6,6 +6,7 @@ up, but the car needs about 85-150 to hold its speed, so it switched between coa
 While the lead drives steadily the foot stays still here:
   - the held gas is the gas that holds this speed on this grade (a slow grade estimate), plus a small trim toward the lead's
     speed and the planner's gap. It stays put until the wanted gas is HOLD_STILL away, then moves slowly.
+  - the gas also stays under Drive with Load's cap while the lead is what holds the car back (cap_share).
   - it lets go on the same frame for anything that may need the brake: the source's own band brakes, a plan under
     HOLD_PLAN_MIN, a short time to contact or time gap, a braking lead, a closing speed or a speed error past the band.
   - outside the hold, a plan of zero or more (or one no lower than HOLD_PLAN_MIN behind a lead that is not closing) gets the same gas
@@ -56,6 +57,13 @@ HOLD_STILL_END = 3.0
 HOLD_SLEW = 10.0           # gas units per s while it moves; a large error (a crest, a long hill) is closed in HOLD_CATCH_UP_S
 HOLD_CATCH_UP_S = 3.0
 HOLD_GAS_RISE = 100.0      # gas units per s (0.2 m/s^3) into the hold and on the map; GLIDE_GAS_RAMP down, and up for a real speed-up
+# Load cap (owner: the loss that matters is the engine kicking out of direct drive at the high end; all 48 kickouts of that drive were
+# on lead and e2e plans). Behind a lead the gas stays under Drive with Load's own cap (bosch_dwl.load_cap: 85-95 % of the learned
+# declutch force), which only opens the gap. It fades out over these ranges where the lead no longer holds the car back (it pulls
+# away, or is far ahead), so following traffic up to speed is not held back for long, and below highway speed. No radar lead: no cap.
+CAP_PULL_AWAY = (2.0, 3.0)  # m/s the lead is faster
+CAP_TIME_GAP = (2.5, 3.0)   # s
+CAP_SPEED = (20.0, 22.0)    # m/s
 # a lead that jumps this much between two frames is another car
 NEW_LEAD_DISTANCE = 4.0    # m
 NEW_LEAD_SPEED = 3.0       # m/s
@@ -68,6 +76,12 @@ class FollowLead:
 
   def __init__(self, d_rel: float, v_lead: float, closing: float, ttc: float, a_lead: float):
     self.d_rel, self.v_lead, self.closing, self.ttc, self.a_lead = d_rel, v_lead, closing, ttc, a_lead
+
+
+def cap_share(lead: FollowLead, v_ego: float) -> float:
+  """How much of the load cap applies behind this lead: 1 all of it, 0 none."""
+  return float(min(np.interp(-lead.closing, CAP_PULL_AWAY, (1.0, 0.0)), np.interp(lead.d_rel / max(v_ego, 1.0), CAP_TIME_GAP, (1.0, 0.0)),
+                   np.interp(v_ego, CAP_SPEED, (0.0, 1.0))))
 
 
 class LeadHold:
@@ -84,6 +98,8 @@ class LeadHold:
     self.plan = None      # low-passed planner request
     self.v_lead = None    # low-passed lead speed
     self.last_lead = None
+    self.cap_gas = HOLD_GAS_MAX  # the gas at the load cap, and how much of the cap applies (cap_share)
+    self.cap_share = 0.0
 
   def _low_pass(self, state: float | None, x: float, tau: float) -> float:
     return x if state is None else state + (x - state) * self.dt / (tau + self.dt)
@@ -96,20 +112,23 @@ class LeadHold:
 
   def _gas(self, accel: float, v_ego: float) -> float:
     gas = np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V) + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
+    gas -= self.cap_share * max(gas - self.cap_gas, 0.0)
     return float(np.clip(gas, GLIDE_GAS, HOLD_GAS_MAX))
 
   def _ramped(self, gas: float, last_gas: float, rise: float = HOLD_GAS_RISE) -> float:
     return float(np.clip(gas, last_gas - GLIDE_GAS_RAMP * self.dt, last_gas + rise * self.dt))
 
-  def update(self, plan_accel: float, v_ego: float, v_set: float, hill: float, lead: FollowLead | None, last_gas: float) -> float | None:
+  def update(self, plan_accel: float, v_ego: float, v_set: float, hill: float, lead: FollowLead | None, last_gas: float,
+             cap_gas: float = HOLD_GAS_MAX) -> float | None:
     """The gas for this frame, or None: the source's own path drives. plan_accel: the planner's request; hill: the hill term
-    (m/s^2, uphill positive); last_gas: the gas of the last frame, which this one starts from."""
+    (m/s^2, uphill positive); last_gas: the gas of the last frame, which this one starts from; cap_gas: the gas at the load cap."""
     self.hill = self._low_pass(self.hill, hill, HOLD_HILL_TAU)
     self.plan = self._low_pass(self.plan, plan_accel, HOLD_PLAN_TAU)
     if lead is None or v_ego < HOLD_MIN_SPEED:
       self.holding, self.settle_s, self.last_lead, self.v_lead = False, 0.0, None, None
       return None
     self._see_lead(lead)
+    self.cap_gas, self.cap_share = cap_gas, cap_share(lead, v_ego)
     if (lead.ttc < HOLD_MIN_TTC or lead.d_rel < HOLD_MIN_TIME_GAP * v_ego or lead.closing > HOLD_CLOSING or
         lead.a_lead < HOLD_LEAD_ACCEL):
       self.holding, self.settle_s = False, 0.0

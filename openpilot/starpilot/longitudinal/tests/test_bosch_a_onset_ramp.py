@@ -14,6 +14,7 @@ NONE = SimpleNamespace(present=False, dRel=0.0, vRel=0.0, aLeadK=0.0, vLead=0.0)
 DT = 0.05
 V_EGO = 20.0
 STEP = hbl.ONSET_JERK * DT
+BUILD = hbl.EMERGENCY_BUILD_JERK * DT
 
 
 def lead(d, v_rel, a=-3.0):
@@ -68,8 +69,9 @@ class TestOnsetRamp(unittest.TestCase):
     run(enh, lead(39.0, -3.0), [0.0], prev=0.0)
     self.assertFalse(enh.onset_episode)
     self.assertFalse(enh.onset_free)
-    # a new brake starts with the lead close: exempt
-    self.assertEqual(run(enh, lead(39.0, -3.0), [-2.0])[0], -2.0)
+    # a new brake starts with the lead close: exempt from the ramp, but with time to spare (need 2.4) the looser rate holds
+    self.assertAlmostEqual(run(enh, lead(39.0, -3.0), [-2.0])[0], -BUILD)
+    self.assertTrue(enh.onset_free)
 
   def test_low_ttc_stands_down_for_the_rest_of_the_episode(self):
     enh = make()
@@ -89,8 +91,10 @@ class TestOnsetRamp(unittest.TestCase):
     self.assertEqual(run(make(), lead(60.0, -8.0), [-3.5], stopping=True), [-3.5])
 
   def test_second_lead_close_exempts(self):
-    out = run(make(), lead(80.0, -9.0), [-3.5], l2=lead(20.0, 0.0, a=0.0))
-    self.assertEqual(out, [-3.5])
+    enh = make()
+    out = run(enh, lead(80.0, -9.0), [-3.5], l2=lead(20.0, 0.0, a=0.0))
+    self.assertTrue(enh.onset_free)
+    self.assertAlmostEqual(out[0], -BUILD)  # need 2.1: the looser rate
 
   def test_no_lead_brake_builds_at_the_law_outside_rate(self):
     # option 2 (2026-11-15): step() applies the law's build rate to every brake; with no lead closing it is JERK_OUTSIDE
@@ -161,6 +165,38 @@ class TestOnsetRamp(unittest.TestCase):
     self.assertTrue(enh.onset_free)
     # TTC recovers, the target lets off to -2 and deepens again: still free for the rest of the episode
     self.assertEqual(run(enh, lead(60.0, -12.0), [-2.0, -3.5], prev=-3.5), [-2.0, -3.5])
+
+  # ---- the looser build rate once the ramp has stood down (2026-12-24) ----
+  def test_a_close_emergency_with_time_to_spare_builds_at_the_bounded_rate(self):
+    # the shape of seg 151 t23.9: lead under 40 m when the brake started, the latch opens at -0.8 and the MPC wants -3.5 (need 2.4)
+    enh = make()
+    l1 = lead(38.0, -3.0)
+    self.assertLess(hbl.lead_stop_need((l1,), V_EGO), hbl.EMERGENCY_BUILD_NEED)
+    out = run(enh, l1, [-3.5] * 8, prev=-0.8)
+    self.assertTrue(enh.emergency and enh.onset_free)
+    self.assertAlmostEqual(out[0], -0.8 - BUILD)
+    self.assertAlmostEqual(out[4], -0.8 - 5 * BUILD)
+    self.assertEqual(out[-1], -3.5)  # the peak is never reduced
+    self.assertEqual(run(enh, l1, [-3.5, -1.0], prev=-3.5), [-3.5, -1.0])  # and a let-off is not touched
+
+  def test_no_limit_without_time_to_spare(self):
+    close = lead(38.0, -3.0)
+    for name, l1, kw in (("fcw", close, dict(fcw=True)), ("stopping", close, dict(stopping=True)),
+                         ("ttc 2 s", lead(20.0, -10.0), {}), ("need 2.5", lead(26.0, -5.0), {})):
+      enh = make()
+      run(enh, close, [-0.8], prev=-0.8)
+      self.assertTrue(enh.emergency, name)
+      self.assertEqual(run(enh, l1, [-3.5], prev=-0.8, **kw), [-3.5], name)
+
+  def test_the_bounded_rate_is_never_slower_than_the_law_outside_an_emergency(self):
+    self.assertGreater(hbl.EMERGENCY_BUILD_JERK, max(hbl.STOCK_FEEL_JERK_OUTSIDE, hbl.ONSET_JERK, *hbl.STOCK_FEEL_JERK_V))
+
+  def test_a_standing_lead_that_leaves_no_room_is_not_limited(self):
+    # 15 m/s, a parked car the camera sees too at 40 m: need 3.1
+    seen = SimpleNamespace(leadsV3=[SimpleNamespace(prob=0.99, x=[41.52], v=[0.0], a=[0.0])])
+    parked = SimpleNamespace(present=True, dRel=39.0, vRel=-15.0, aLeadK=0.0, vLead=0.0, radar=True, modelProb=0.99)
+    self.assertEqual(hbl.emergency_build_jerk((parked,), 15.0, False, seen), None)
+    self.assertEqual(hbl.emergency_build_jerk((NONE,), 15.0, False, seen), hbl.EMERGENCY_BUILD_JERK)
 
   def test_lead_does_not_touch_a_deeper_e2e_candidate(self):
     # lead() shapes only the lead MPC candidate: a calm far lead's -0.5 candidate passes the law, and step() alone

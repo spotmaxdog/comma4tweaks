@@ -17,7 +17,8 @@ Contents:
   Split 2026-11-15 (option 2): the depth half (stock_feel_cap: depth table, lead-stop need, held-cap let-off) runs in
   lead() on the lead candidate; the build-rate half (stock_feel_jerk) runs in step() on the final target, every brake.
 - Brake onset ramp (2026-11-05, step() since 2026-11-11): a brake that starts with every lead far away deepens at
-  most ONSET_JERK per second; it only binds inside the emergency pass-through, where the law's rate stands down.
+  most ONSET_JERK per second; it only binds inside the emergency pass-through, where the law's rate stands down. Where the
+  ramp does not apply, an emergency with time to spare still builds at most EMERGENCY_BUILD_JERK (2026-12-24).
 - Coast first (depth floor; folded in from bosch_a_coast_first.py 2026-11-11): for a distant lead tapping its brakes, the
   final target is floored at COAST_ACCEL and the floor descends at COAST_RAMP_JERK. It runs in step() after the onset
   ramp when the caller passes `follow_s`, so model (e2e) and cruise braking get the gentle start too.
@@ -314,6 +315,13 @@ ONSET_START_ACCEL = -0.3       # m/s^2: the law's output below this starts a bra
 ONSET_END_ACCEL = -0.1         # m/s^2: the output and last cycle's target both back at or above this end it
 ONSET_EXEMPT_D_M = 40.0        # any lead closer than this as the episode starts: no ramp for the whole episode
 ONSET_TTC_STAND_DOWN_S = 2.0   # any lead at or below this TTC: no ramp for the rest of the episode
+# Build rate in an emergency once the ramp above has stood down. Route 00000038--ffd311547d seg 151 (closed-loop simulation, numpy
+# MPC): the law's table held the plan near -0.9 while the MPC wanted more, aLeadK stepped to -3.0, the latch opened and the target
+# went from -0.8 to -3.5 in 0.15 s (13.4 m/s^3) on unchanged lead distances. At 10 the stop there ends 0.2 m closer (6.2 m) and TTC
+# goes 2.7 -> 2.6 s. Only while there is time for it: never with FCW, a TTC at or under ONSET_TTC_STAND_DOWN_S or a lead-stop need
+# of EMERGENCY_BUILD_NEED or more. Without the need condition a limit of 8 hit two parked cars (12 m/s at 30 m, 15 m/s at 40 m).
+EMERGENCY_BUILD_JERK = 10.0    # m/s^3
+EMERGENCY_BUILD_NEED = 2.5     # m/s^2
 
 
 def lead_close(leads) -> bool:
@@ -328,6 +336,13 @@ def lead_ttc_low(leads) -> bool:
     if closing_ttc(float(lead.dRel), closing, 1e-3) <= ONSET_TTC_STAND_DOWN_S:
       return True
   return False
+
+
+def emergency_build_jerk(leads, v_ego: float, fcw: bool, model_v2=None) -> float | None:
+  """How fast a brake may deepen in an emergency; None (no limit) when there is no time to spare."""
+  if fcw or lead_ttc_low(leads) or lead_stop_need(leads, v_ego, model_v2=model_v2) >= EMERGENCY_BUILD_NEED:
+    return None
+  return EMERGENCY_BUILD_JERK
 
 
 # ---- Coast first (depth floor) ------------------------------------------------------------------------------------
@@ -625,8 +640,8 @@ class HondaBoschALongEnhancement:
 
   def _onset(self, *, lead_one, lead_two, prev: float, target: float, v_ego: float, stopping: bool, standstill: bool,
              reset_state: bool, fcw: bool) -> float:
-    """Build rate on the final target (prev = last published target): the law's stock jerk, or the onset ramp in an
-    emergency. Never lets off and never limits a rise."""
+    """Build rate on the final target (prev = last published target): the law's stock jerk, or in an emergency the onset ramp or
+    emergency_build_jerk. Never lets off and never limits a rise."""
     out = float(target)
     if not self.stock_feel or reset_state or standstill:
       self.reset_onset()
@@ -642,8 +657,8 @@ class HondaBoschALongEnhancement:
       self.onset_free = True
     if stopping:  # the law stands down while stopping (lead() resets it); so does the ramp (onset_free above)
       return float(out)
-    if self.emergency:  # the law passes an emergency through; only the onset ramp may bind
-      jerk = ONSET_JERK if self.onset_episode and not self.onset_free else None
+    if self.emergency:  # the law passes an emergency through; only the onset ramp or the looser emergency build rate may bind
+      jerk = ONSET_JERK if self.onset_episode and not self.onset_free else emergency_build_jerk(leads, v_ego, fcw, self.camera_model)
     else:  # the law's build rate, on every brake (option 2, 2026-11-15); its depth cap is lead()'s
       jerk = stock_feel_jerk(leads, v_ego, self.law_recent, self.camera_model)
     return brake_onset_limited_target(prev, out, self.dt, jerk)

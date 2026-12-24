@@ -79,6 +79,13 @@ STOCK_FEEL_JERK_OUTSIDE = 5.0  # m/s^3
 STOCK_FEEL_LEAD_STOP_A = -1.0  # m/s^2
 STOCK_FEEL_LEAD_STOP_GAP = 4.0  # m
 STOCK_FEEL_LEAD_STOP_MAX_T = 20.0  # s
+# Standing lead (simulation 2026-12-22, real planner code with a numpy MPC; no road event yet): a lead first seen already stopped has
+# aLeadK near 0, so the rule above skipped it, and the depth and build-rate tables held the brake back until it was too late
+# (20 m/s, first seen at 80 m: hit at 7.5 m/s; the same planner without the tables stops). A radar lead the camera also sees
+# counts as stopped where it is.
+STOCK_FEEL_STANDING_V_LEAD = 1.5    # m/s, slower than this
+STOCK_FEEL_STANDING_PROB = 0.9      # modelProb over this: roadside metal must not lift the tables
+STOCK_FEEL_STANDING_MIN_V_EGO = 5.0  # m/s; below it the last meters keep the tables
 # Emergency bypass (owner 2026-10-07, 2f5 ~10:01: a lead braking -6.5 was met at stock's depth and the driver had to
 # brake). Latched while any lead is closing: the planner's target passes through with no cap and no jerk limit.
 STOCK_FEEL_EMERGENCY_A_LEAD = -2.0  # m/s^2
@@ -163,15 +170,25 @@ def ttc_floor_target(leads, target: float) -> float:
   return float(max(min(target, floor), target - TTC_FLOOR_MAX_DEEPEN))
 
 
+def standing_lead(lead, v_ego: float) -> bool:
+  """A closing radar lead that already stands (or nearly), confirmed by the camera; the caller checks the closing speed."""
+  return bool(getattr(lead, 'radar', False) and float(getattr(lead, 'modelProb', 0.0)) > STOCK_FEEL_STANDING_PROB and
+              float(getattr(lead, 'vLead', v_ego + float(lead.vRel))) < STOCK_FEEL_STANDING_V_LEAD and
+              float(v_ego) > STOCK_FEEL_STANDING_MIN_V_EGO)
+
+
 def lead_stop_need(leads, v_ego: float, max_t: float = 0.0) -> float:
-  """Decel (m/s^2, >= 0) to stop STOCK_FEEL_LEAD_STOP_GAP behind where the worst closing, braking lead will stop; 0 when
-  no closing lead is braking at STOCK_FEEL_LEAD_STOP_A or harder. With max_t > 0, a lead more than max_t s from stopping
-  is skipped."""
+  """Decel (m/s^2, >= 0) to stop STOCK_FEEL_LEAD_STOP_GAP behind where the worst closing, braking or standing lead will stop;
+  0 when no closing lead is braking at STOCK_FEEL_LEAD_STOP_A or harder or stands. With max_t > 0, a braking lead more than
+  max_t s from stopping is skipped."""
   need = 0.0
   for lead in leads:
     if not _present(lead) or not -float(lead.vRel) > STOCK_FEEL_MIN_CLOSING:
       continue
     a_lead = float(getattr(lead, 'aLeadK', 0.0))
+    if standing_lead(lead, v_ego):  # no credit for the distance it may still roll
+      need = max(need, float(v_ego) ** 2 / (2.0 * max(float(lead.dRel) - STOCK_FEEL_LEAD_STOP_GAP, 0.5)))
+      continue
     if not a_lead <= STOCK_FEEL_LEAD_STOP_A:
       continue
     v_lead = max(float(getattr(lead, 'vLead', v_ego + float(lead.vRel))), 0.0)
@@ -184,7 +201,7 @@ def lead_stop_need(leads, v_ego: float, max_t: float = 0.0) -> float:
 
 def stock_feel_emergency(leads, v_ego: float, active: bool) -> bool:
   """Latch: True while a lead is closing once a closing lead brakes at STOCK_FEEL_EMERGENCY_A_LEAD or harder, or stopping
-  behind a braking lead needs at least STOCK_FEEL_EMERGENCY_NEED and more than the table's depth."""
+  behind a braking or standing lead needs at least STOCK_FEEL_EMERGENCY_NEED and more than the table's depth."""
   ttc = brake_onset_ttc(leads, STOCK_FEEL_MIN_CLOSING)
   if ttc == float('inf'):
     return False

@@ -13,6 +13,7 @@ no closing radar lead) is None: the start of the brake is then as without it. fo
 (bosch_lead_hold.py) follows; unknown is None there too, and then no gas is held.
 """
 import math
+import os
 import time
 
 SERVICE = "longitudinalPlan"
@@ -115,6 +116,21 @@ def follow_lead(sm, now_ns: int | None = None):
     return None
 
 
+_hill_fd: int | None = None
+
+
+def hill_preview(now_ns: int | None = None):
+  """The grade ahead from hill_previewd, or None: off, too old or broken. The file is made once a drive and never replaced."""
+  global _hill_fd
+  from opendbc.car.honda import hill_preview as hp
+  try:
+    if _hill_fd is None:
+      _hill_fd = os.open(hp.PATH, os.O_RDONLY)
+    return hp.decode(os.pread(_hill_fd, hp.SIZE + 1, 0), time.monotonic_ns() if now_ns is None else now_ns)
+  except OSError:
+    return None
+
+
 def update(card, now_ns: int | None = None) -> None:
   """now_ns: card's own clock for this frame (replay-aware), the clock the messages' logMonoTime is compared with."""
   controller = getattr(getattr(card, "CI", None), "CC", None)
@@ -125,3 +141,5 @@ def update(card, now_ns: int | None = None) -> None:
     owner.set_lead_brake(lead_brake(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_follow_lead"):
     owner.set_follow_lead(follow_lead(card.sm, now_ns))
+  if owner is not None and hasattr(owner, "set_hill_preview"):
+    owner.set_hill_preview(hill_preview(now_ns))

@@ -189,6 +189,11 @@ CITY_TRIM_TAU = 12.0            # s
 CITY_TRIM_RANGE = (-75.0, 120.0)
 CITY_GRADE_GAS = 380.0          # gas per m/s^2 of grade: all of it
 CITY_GRADE_TAU = 1.0            # s
+# The grade ahead (hill_preview.py): the foot goes down before a climb and comes off before a crest, as a driver's does, instead of
+# after the speed has changed. The filter, the pedal rate and the car together are about this late; from 2 s on it comes off too early
+# at the top of a short hill. Bench, 300 m of 5 % at 35 mph: it sags 0.7 mph instead of 1.6. SIMULATED ONLY.
+CITY_AHEAD_S = 1.5
+CITY_AHEAD_SPEED = (24.0, 26.0)   # m/s it fades out over: faster, the present grade is as good a guess as the map's
 CITY_DEAD_GAS, CITY_DONE_GAS = 12.0, 3.0
 CITY_GAS_RATE = 40.0            # units/s
 CITY_FADE = 0.5                 # m/s over the band top in which the gas fades to the glide gas
@@ -622,27 +627,35 @@ class CityHold:
     self.moving = self.taking_over = True
     self.idle_s = 0.0
     self.v_hold = self.hill = None
+    self.ahead = 0.0        # what the map adds to the hill
 
   def idle(self):
     self.taking_over = self.moving = True
+    self.ahead = 0.0        # what comes after starts from the car's own pitch
     self.idle_s += self.dt
     if self.idle_s > EDGE_MEMORY_S:
       self.clear()
 
   def update(self, plan_force: float, v_ego: float, v_set: float, band: Band, cap: float, hill: float, last_gas: float, gas_of,
-             ease: float) -> float | None:
+             ease: float, preview=None) -> float | None:
     if self.v_set is None or abs(v_set - self.v_set) > 0.1:
       self.clear()
       self.v_set = v_set
     self.idle_s = 0.0
     short = v_set - v_ego
     self.v_hold = v_ego if self.v_hold is None else self.v_hold + (v_ego - self.v_hold) * self.dt / HOLD_SPEED_TAU
+    ahead = 0.0
+    if preview is not None:
+      ahead = float(np.interp(v_ego, CITY_AHEAD_SPEED, (1.0, 0.0))) * preview.change(v_ego, CITY_AHEAD_S)
+      if ahead > 0.0:  # the map alone never adds gas over the set speed, nor against a plan that slows the car
+        ahead *= float(np.interp(-short, (0.0, band.above), (1.0, 0.0))) if ease == 1.0 else 0.0
+    self.ahead += (ahead - self.ahead) * self.dt / CITY_GRADE_TAU
     self.hill = hill if self.hill is None else self.hill + (hill - self.hill) * self.dt / CITY_GRADE_TAU
     if short > band.below:
       self.approach = True    # RECOVER
     error = v_set - self.v_hold
     center = CITY_CENTER_GAIN * error
-    want = float(np.interp(v_set, CITY_HOLD_BP, CITY_HOLD_V)) + self.trim + center + CITY_GRADE_GAS * self.hill
+    want = float(np.interp(v_set, CITY_HOLD_BP, CITY_HOLD_V)) + self.trim + center + CITY_GRADE_GAS * (self.hill + self.ahead)
     fade = float(np.interp(-short, (band.above, band.above + CITY_FADE), (1.0, 0.0)))
     want = GLIDE_GAS + min(ease, fade) * (float(np.clip(want, GLIDE_GAS, CITY_MAX_GAS)) - GLIDE_GAS)
     if self.approach and short <= band.below and (short <= RECOVER_END_TOL or gas_of(min(plan_force, cap)) <= want):
@@ -688,7 +701,7 @@ class DriveWithLoad:
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
              raw_plan_force: float | None = None, plan_accel: float | None = None,
              road_load: float | None = None, engine_rpm: float | None = None, hill: float = 0.0, last_gas: float = 0.0,
-             gas_of=None, resuming: bool = False) -> tuple[float, bool]:
+             gas_of=None, resuming: bool = False, preview=None) -> tuple[float, bool]:
     """(force target, brakes allowed). active: long control on and no driver pedal. plan_accel: the planner's own
     accel request; without it no decel counts as the cruise trim (brakes on the plan alone, the safe side).
     raw_plan_force: the planner's force before brake-onset shaping; the brake decision uses the deeper of the two, so
@@ -696,7 +709,7 @@ class DriveWithLoad:
     (without it the city cap applies); engine_rpm is unused here: the declutch learner observes the commanded force
     after the gas ramps through observe_commanded(). hill, last_gas, gas_of: for HighwayThrottle, whose gas is left in
     self.gas (without gas_of it is off). resuming: an inactive frame, but only because the plan has not been cruise for
-    long enough yet: the brakes are stock, and a hold it interrupted keeps the gas."""
+    long enough yet: the brakes are stock, and a hold it interrupted keeps the gas. preview: the grade ahead, for CityHold."""
     self.gas = None
     brake_force = plan_force if raw_plan_force is None else min(plan_force, raw_plan_force)
     self.band = band = band_for(v_set, self.profile)
@@ -761,7 +774,7 @@ class DriveWithLoad:
     else:
       self.throttle.idle(plan_accel)  # a real slowdown, if a gentle one: the plan drives again on this frame
     if can_city:
-      self.gas = self.city.update(plan_force, v_ego, v_set, band, self.cap, hill, last_gas, gas_of, ease)
+      self.gas = self.city.update(plan_force, v_ego, v_set, band, self.cap, hill, last_gas, gas_of, ease, preview)
     else:
       self.city.idle()
     if self.gas is not None:

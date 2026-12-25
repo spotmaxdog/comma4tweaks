@@ -14,6 +14,7 @@ from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_R
                                            DriveWithLoad, hard_lead, lead_soft_start)
 from opendbc.car.honda.bosch_lead_hold import (HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, LOW_CUT_PLAN, LOW_SPEED, FollowLead, LeadHold,
                                                cap_gas, lead_slows)
+from opendbc.car.honda.hill_preview import HillPreview
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -433,6 +434,7 @@ class BoschLongitudinal:
     # Steady throttle behind a lead (bosch_lead_hold.py); follow_lead is the radar lead card hands in, None = none or unknown
     self.lead_hold = LeadHold(2 * DT_CTRL)
     self.follow_lead: FollowLead | None = None
+    self.hill_preview: HillPreview | None = None  # the grade ahead from card, None = unknown; only the low-speed cruise hold reads it
     self.hold_release = False        # the gas is still on its way from a held gas to the path that took over
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
@@ -523,6 +525,10 @@ class BoschLongitudinal:
   def set_follow_lead(self, lead: FollowLead | None):
     """The radar lead being followed, from card (drive_with_load_caller.follow_lead); None: none, or unknown (no held gas)."""
     self.follow_lead = lead
+
+  def set_hill_preview(self, preview: HillPreview | None):
+    """The grade ahead from card (drive_with_load_caller.hill_preview); None: unknown (nothing changes)."""
+    self.hill_preview = preview
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
@@ -701,7 +707,7 @@ class BoschLongitudinal:
         raw_plan_force=gas_pedal_force + target - self.accel, plan_accel=target,
         road_load=wind_brake_mps2 * self.bosch_wind_factor, engine_rpm=getattr(CS, "engine_rpm", None),
         hill=hill_brake, last_gas=0.0 if self.bosch_braking else self.bosch_last_gas,  # no gas was sent on a brake frame
-        gas_of=self._lookup_gas, resuming=cruise_plan and not self.dwl_active)
+        gas_of=self._lookup_gas, resuming=cruise_plan and not self.dwl_active, preview=self.hill_preview)
       held_gas = self.dwl.gas
       lead_follow = bool(not self.dwl_active and self.plan_source in LEAD_FOLLOW_SOURCES and driving)
       # the model's own plan behind a radar lead (HOLD_MIN_SPEED): the plan source flips between the two about once a second, so it gets

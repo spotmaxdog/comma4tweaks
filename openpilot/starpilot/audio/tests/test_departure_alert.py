@@ -147,6 +147,10 @@ def test_consumer_rejects_invalid_and_unfresh_sources(delivery, service, fault):
 def test_consumer_vehicle_guards(delivery, field, value):
   sm, cs, kwargs = delivery
   setattr(cs, field, value)
+  if field == 'standstill':
+    cs.vEgo = .003  # wheel sensor noise at rest
+    assert departure_alerts(sm, cs, **kwargs)
+    cs.vEgo = .5
   assert not departure_alerts(sm, cs, **kwargs)
 
 

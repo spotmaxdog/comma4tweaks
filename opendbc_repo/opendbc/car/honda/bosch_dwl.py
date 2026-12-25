@@ -151,6 +151,13 @@ SLOWED_TOL = 0.5 * MPH         # ... unless a lead, a curve or the model took mo
 # The gas that holds a speed on a flat road (car model); trim learns the rest. bosch_lead_hold.py uses it too, from 20 m/s
 HOLD_GAS_BP = [20.0, 22.0, 24.6, 26.8, 31.3, 35.8, 40.2]     # m/s (45, 49, 55, 60, 70, 80, 90 mph)
 HOLD_GAS_V = [77.0, 84.0, 93.0, 103.0, 126.0, 152.0, 184.0]
+# The gas at which the engine of the same drive was out of direct drive 25-30 % of the time. The learned declutch force alone put the
+# limit above it (320-440 gas against 280-370 at 60-75 mph): half a second of lockup during a push already raises the estimate, and the
+# lookup's gas for a force moves with the learned gas factor. The open road's edge load stays at or under this (the push goes past it), the
+# hold behind a lead KICKOUT_SHARE of it.
+KICKOUT_GAS_BP = [22.5, 26.5, 29.5, 32.5, 37.0]  # m/s
+KICKOUT_GAS_V = [240.0, 280.0, 320.0, 370.0, 400.0]
+KICKOUT_SHARE = 0.95
 CENTER_GAIN = 11.4             # gas per m/s (5 per mph): closes a speed error in ~40 s at 0.0022 m/s^2 per unit
 CENTER_FIRM = 3.0              # over the set speed the centering firms up to this many times ...
 CENTER_FIRM_BP = [1.6 * MPH, 4.0 * MPH]  # ... between these. Under it the edge load does that job
@@ -461,6 +468,11 @@ def load_cap(v_ego: float, band: Band, road_load: float | None = None, declutch:
   return float(max(dwl_fraction(v_ego) * declutch, road_load + HIGHWAY_CAP_MIN_HEADROOM))
 
 
+def kickout_gas(v_ego: float) -> float:
+  """The most gas either hold sends to stay in direct drive, whatever was learned."""
+  return float(np.interp(v_ego, KICKOUT_GAS_BP, KICKOUT_GAS_V))
+
+
 class HighwayThrottle:
   """The cruise gas on the highway once the car is at its set speed: one foot that moves slowly, with one lever (`edge_share`)
   that raises it to the edge load as the speed nears the band bottom, and the push past that load after falling out of the
@@ -502,7 +514,7 @@ class HighwayThrottle:
              last_gas: float, gas_of, ease: float = 1.0) -> float | None:
     """The gas for this frame, or None while the plan drives an approach to the set speed. cap, edge: net forces;
     gas_of: the gas lookup for a net force; last_gas: the gas sent on the last frame, whoever sent it; ease: ceiling_ease."""
-    dt, short, top = self.dt, v_set - v_ego, gas_of(cap)
+    dt, short, top = self.dt, v_set - v_ego, min(gas_of(cap), KICKOUT_SHARE * kickout_gas(v_ego))
     if not self.same_set(v_set):
       self.clear()             # a new set speed is a new way up (or down) to it
       self.v_set = v_set
@@ -546,7 +558,8 @@ class HighwayThrottle:
     center = CENTER_GAIN * error * float(np.interp(-error, CENTER_FIRM_BP, (1.0, CENTER_FIRM)))
     want = float(np.interp(v_set, HOLD_GAS_BP, HOLD_GAS_V)) + self.trim + center + GRADE_GAS * self.hill
     want = GLIDE_GAS if gliding else float(np.clip(want, GLIDE_GAS, top))
-    lift = self.edge_share * max(gas_of(min(plan_force, edge + self.push)) - want, 0.0)
+    edge_gas = min(gas_of(edge), kickout_gas(v_ego)) + gas_of(edge + self.push) - gas_of(edge)
+    lift = self.edge_share * max(min(gas_of(plan_force), edge_gas) - want, 0.0)
 
     if short <= RECOVER_END_TOL or in_band and ease == 1.0 and (plan_force <= 0.0 or gas_of(min(plan_force, cap)) <= want):
       self.approach = False    # there, or the hold asks as much as the plan

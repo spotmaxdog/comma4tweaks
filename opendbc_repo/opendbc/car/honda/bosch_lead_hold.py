@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 
-from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, MPH
+from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, KICKOUT_SHARE, MPH, kickout_gas
 
 # The gas that holds the speed on a flat road is the open road's table (bosch_dwl.HOLD_GAS_V, from a car model) less this: a second
 # fit of the same drive, from 20 s windows, was 10-19 units lower (95 / 116 / 138 at 29 / 32 / 35 m/s), and behind a lead too little gas
@@ -88,8 +88,9 @@ def flat_gas(v_ego: float) -> float:
 
 
 def cap_gas(v_ego: float, cap: float, wind_brake: float) -> float:
-  """The gas at the load cap (net force, m/s^2) whatever the learned factors are. wind_brake: the model's full wind at this speed."""
-  return float(np.clip(flat_gas(v_ego) + GAS_PER_ACCEL * (cap - CAP_WIND_FACTOR * wind_brake), GLIDE_GAS, HOLD_GAS_MAX))
+  """The gas at the load cap (net force, m/s^2) whatever the learned factors are, and never over the measured kickout.
+  wind_brake: the model's full wind at this speed."""
+  return float(np.clip(flat_gas(v_ego) + GAS_PER_ACCEL * (cap - CAP_WIND_FACTOR * wind_brake), GLIDE_GAS, KICKOUT_SHARE * kickout_gas(v_ego)))
 
 
 def lead_slows(lead: FollowLead | None, v_ego: float) -> bool:

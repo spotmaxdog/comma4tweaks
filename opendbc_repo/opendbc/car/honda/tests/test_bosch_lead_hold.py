@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS
+from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, KICKOUT_SHARE, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS, kickout_gas
 from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_RISE, HOLD_MIN_SPEED, HOLD_SLEW, HOLD_STILL, LEAD_GAS_LESS,
                                                FollowLead, LeadHold, cap_gas, cap_share)
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
@@ -238,6 +238,13 @@ def test_the_learners_wait_while_the_gas_is_kept_down():
   before = (lon.bosch_gas_factor, lon.gas_alpha)
   drive(lon, 0.3, lead(closing=1.4), s=10.0)
   assert (lon.bosch_gas_factor, lon.gas_alpha) == before
+
+
+def test_a_learned_declutch_that_drifted_up_does_not_lift_the_cap_over_the_measured_kickout():
+  lon = car()
+  lon.dwl.declutch.est = [0.5788, 0.6303, 0.6626, 0.7539, 0.7126, 0.4828]  # read from the car, 2026-12-24
+  drive(lon, 0.8, lead(closing=-1.0), s=5.0)
+  assert lon.gas == pytest.approx(KICKOUT_SHARE * kickout_gas(V), abs=1.0)
 
 
 def test_the_load_cap_fades_and_never_steps():

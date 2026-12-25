@@ -49,7 +49,7 @@ class Hold:
     return out, off
 
   def edge(self, off):
-    return gas_of(EDGE_LOAD_FRACTION * self.d.declutch.estimate(VS + off * MPH))
+    return min(gas_of(EDGE_LOAD_FRACTION * self.d.declutch.estimate(VS + off * MPH)), bc.kickout_gas(VS + off * MPH))
 
 
 # ---- the still foot
@@ -93,6 +93,15 @@ def test_the_gas_rises_to_the_edge_inside_the_band():
       assert HOLD_70 <= h.gas < h.edge(off) - 20.0
 
 
+def test_a_learned_declutch_that_drifted_up_does_not_lift_the_edge_but_the_push_still_goes_past():
+  h = Hold().settle()
+  h.d.declutch.est = [0.5788, 0.6303, 0.6626, 0.7539, 0.7126, 0.4828]  # read from the car, 2026-12-24
+  h.run(5.0, -4.0)
+  assert abs(h.gas - bc.kickout_gas(VS - 4.0 * MPH)) < 1.0
+  h.run(4.0, -5.05)
+  assert h.gas > bc.kickout_gas(VS - 5.05 * MPH) + 60.0
+
+
 def test_push_starts_at_five_under_and_is_gradual():
   h = Hold().settle()
   h.run(5.0, -4.95)
@@ -120,9 +129,9 @@ def test_push_shrinks_back_to_the_edge_when_the_climb_eases():
   h.step(-4.95)
   _, off = h.run(3.0, -5.05)
   assert h.d.throttle.push > 0.2
-  before = h.gas
+  before = h.d.throttle.push
   h.run(1.8, off, 1.5)                               # 0.67 m/s^2, far more than the push gives
-  assert h.edge(-4.0) - 1.0 < h.gas < before
+  assert h.d.throttle.push < before and h.gas > h.edge(-4.0) - 1.0  # the measured kickout itself rises a little with speed
 
 
 def test_push_is_over_at_two_under_and_eases_off():

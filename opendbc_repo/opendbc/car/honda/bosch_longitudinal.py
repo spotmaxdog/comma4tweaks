@@ -12,7 +12,8 @@ from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensa
                                              OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
-from opendbc.car.honda.bosch_lead_hold import HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, FollowLead, LeadHold, cap_gas, lead_slows
+from opendbc.car.honda.bosch_lead_hold import (HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, LOW_CUT_PLAN, LOW_SPEED, FollowLead, LeadHold,
+                                               cap_gas, lead_slows)
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -703,13 +704,17 @@ class BoschLongitudinal:
         gas_of=self._lookup_gas, resuming=cruise_plan and not self.dwl_active)
       held_gas = self.dwl.gas
       lead_follow = bool(not self.dwl_active and self.plan_source in LEAD_FOLLOW_SOURCES and driving)
-      # the model's own plan behind a radar lead on the highway: the plan source flips between the two about once a second, so it gets
+      # the model's own plan behind a radar lead (HOLD_MIN_SPEED): the plan source flips between the two about once a second, so it gets
       # the same coast band, but with the stock brake threshold it has today and no first-touch ramp
       e2e_follow = bool(driving and self.plan_source == "e2e" and self.follow_lead is not None and CS.out.vEgo >= HOLD_MIN_SPEED)
       if lead_follow or e2e_follow:
         dwl_target, brakes_allowed = self.dwl.update_lead_follow(
           gas_pedal_force, CS.out.vEgo, actuators.longControlState,
           bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard or e2e_follow)
+        if (CS.out.vEgo < LOW_SPEED[0] and self.dwl.mode == MODE_GLIDE and
+            (e2e_follow and target < LOW_CUT_PLAN or lead_slows(self.follow_lead, CS.out.vEgo))):
+          # a push may be 600 there, over 2 s of ramp: a model's plan that slows the car, or a lead that slows down, cuts it at once
+          self.dwl.fast_glide = True
       self.lead_follow_active = bool(lead_follow and self.dwl.lead_active)
       self.dwl_mode = self.dwl.mode
       if (lead_follow or e2e_follow) and not brakes_allowed:
@@ -736,7 +741,7 @@ class BoschLongitudinal:
           self.accel += dwl_target - gas_pedal_force
         gas_pedal_force = dwl_target
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
-      if held_gas is not None:
+      if held_gas is not None or self.dwl_enabled and e2e_follow and CS.out.vEgo < LOW_SPEED[0] and self.dwl_mode == MODE_GLIDE:
         # The wind factor is in the force the brake starts on, and too high a one starts it late. With no plan to learn from it
         # falls here, as fast as the learner ever lets it: a brake after a hold is never later than with the learner running
         wind_lo = self.wind_bounds[0] if self.wind_bounds is not None else 0.1
@@ -805,9 +810,11 @@ class BoschLongitudinal:
       # from a held gas also down, unless the plan slows the car: then what it asks is sent at once
       ramp = GLIDE_GAS_RAMP * 2 * DT_CTRL
       ramped = min(self.gas, self.bosch_last_gas + ramp)
-      if self.hold_release and target >= HOLD_PLAN_MIN:
+      slows = self.hold_release and lead_slows(self.follow_lead, CS.out.vEgo)
+      # behind a lead that slows down no gas lingers below LOW_SPEED: a push of 575 would take over 2 s to ramp off
+      if self.hold_release and target >= HOLD_PLAN_MIN and not (slows and CS.out.vEgo < LOW_SPEED[0]):
         ramped = max(ramped, self.bosch_last_gas - ramp)
-      if self.hold_release and lead_slows(self.follow_lead, CS.out.vEgo):
+      if slows:
         # a lead that starts to brake ends the hold while the plan is still positive: the lookup's gas for that plan is far above
         # the held one (119 -> 244 in half a second), so the car would surge at it and then brake
         ramped = min(ramped, max(self.bosch_last_gas, GLIDE_GAS))

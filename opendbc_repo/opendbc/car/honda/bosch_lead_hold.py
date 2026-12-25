@@ -13,7 +13,8 @@ While the lead drives steadily the foot stays still here:
     map plus the plan, so the gas is continuous there too. Any other plan gets the coast band's glide, as without the hold.
 It never requests or delays a brake: the caller (bosch_longitudinal) runs the source's band first, with that source's own brake
 threshold, and asks for a held gas only when that band is not braking. No lead, or a missing or stale one, is no hold.
-Simulation of that drive through the real planner and controller only (numpy MPC, fitted car model); never driven."""
+Simulation of that drive through the real planner and controller only (numpy MPC, fitted car model); never driven.
+Under 45 mph: see LOW_SPEED."""
 import math
 
 import numpy as np
@@ -28,8 +29,8 @@ GAS_PER_ACCEL = 455.0  # gas units per m/s^2 (same fit, gas 60-240)
 GAS_PER_HILL = 380.0   # and per m/s^2 of hill term: the fit felt 0.84 of the pitch's grade; 1 % is about 37 units
 HOLD_GAS_MAX = 1600.0  # end of the gas lookup
 
-HOLD_MIN_SPEED = 20.0      # m/s; the fit has nothing below it, and stop-and-go is not for a held gas
-HOLD_MIN_SPEED_IN = 20.5
+HOLD_MIN_SPEED = 9.5       # m/s; stop-and-go is not for a held gas
+HOLD_MIN_SPEED_IN = 10.0
 HOLD_BAND = 3.0 * MPH      # m/s off the lead's speed (or the set speed, the lower one)
 HOLD_BAND_IN = 0.8 * HOLD_BAND
 # m/s^2, the planner's request. At -0.10 the gas stayed on where the car without a hold already coasted: a little closer at times
@@ -58,6 +59,29 @@ HOLD_STILL_END = 3.0
 HOLD_SLEW = 10.0           # gas units per s while it moves; a large error (a crest, a long hill) is closed in HOLD_CATCH_UP_S
 HOLD_CATCH_UP_S = 3.0
 HOLD_GAS_RISE = 100.0      # gas units per s (0.2 m/s^3) into the hold and on the map; GLIDE_GAS_RAMP down, and up for a real speed-up
+# Under 45 mph (owner 2026-12-24: the same pulsing there). The highway's slow foot carried a climb's gas over the crest, came up on the
+# lead and braked all the way down; so here the foot follows the hill as it comes, is off early over a crest, and a slow trim finds
+# the level: two fits disagree about it (62 and 124 units at 20 m/s). Fit of 5690 samples at 20-45 mph. All of it fades out over
+# LOW_SPEED: from 23 m/s on the hold is the highway's. SIMULATED ONLY.
+LOW_SPEED = (20.0, 23.0)   # m/s
+LOW_GAS_BP = [11.0, 15.6, 20.0]
+LOW_GAS_V = [100.0, 105.0, 105.0]
+LOW_GAS_PER_HILL = 440.0
+LOW_GAS_PER_DESCENT = 700.0  # downhill the foot comes off early, before the car runs up on the lead
+LOW_HILL_TAU = 1.0         # s
+LOW_CREST_TAU = 0.3        # s: a hill that falls away faster than LOW_HILL_TAU follows it is a crest,
+LOW_CREST_GAIN = 2.0       # and that difference counts this much on top
+# m/s^2: it rests where the planner would still close up a little, 2.1 s back at 42 mph, 2.6 at 25
+LOW_PLAN_REST = 0.18
+LOW_MAP_PER_ACCEL = 530.0  # GAS_PER_ACCEL of a real speed-up, so that pulling away is not slower than without the hold
+LOW_PULL_AWAY = (1.0, 2.0) # m/s the lead is faster: from none to all of it
+LOW_SPEED_GAIN = 0.15      # HOLD_SPEED_GAIN here: a car that needs more gas than the table must not fall back until the plan pushes
+LOW_SLEW = 100.0           # gas units per s up: a 6 % ramp needs 260 more
+LOW_SLEW_DOWN = 150.0      # and down
+LOW_STILL = 12.0           # gas units
+LOW_LEVEL_TAU = 12.0       # s
+LOW_LEVEL_MAX = 60.0       # gas units
+LOW_CUT_PLAN = -0.10       # m/s^2: a model's plan under this cuts the gas at once, a milder one lets it ramp off
 # Load cap (owner: the loss that matters is the engine kicking out of direct drive at the high end; all 48 kickouts of that drive were
 # on lead and e2e plans). Behind a lead the gas stays under Drive with Load's own cap (bosch_dwl.load_cap: 85-95 % of the learned
 # declutch force), which only opens the gap. It fades out over these ranges where the lead no longer holds the car back (it pulls
@@ -82,9 +106,19 @@ class FollowLead:
     self.d_rel, self.v_lead, self.closing, self.ttc, self.a_lead = d_rel, v_lead, closing, ttc, a_lead
 
 
+def low_share(v_ego: float) -> float:
+  """1 under 45 mph, 0 from 51 mph."""
+  return float(np.interp(v_ego, LOW_SPEED, (1.0, 0.0)))
+
+
+def _mix(share: float, low: float, high: float) -> float:
+  return high if share == 0.0 else high + share * (low - high)
+
+
 def flat_gas(v_ego: float) -> float:
   """The gas that holds this speed on a flat road behind a lead."""
-  return float(np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V)) - LEAD_GAS_LESS
+  high = float(np.interp(v_ego, HOLD_GAS_BP, HOLD_GAS_V)) - LEAD_GAS_LESS
+  return _mix(low_share(v_ego), float(np.interp(v_ego, LOW_GAS_BP, LOW_GAS_V)), high)
 
 
 def cap_gas(v_ego: float, cap: float, wind_brake: float) -> float:
@@ -108,6 +142,7 @@ def cap_share(lead: FollowLead, v_ego: float) -> float:
 class LeadHold:
   def __init__(self, dt: float):
     self.dt = dt
+    self.level = 0.0  # what the low-speed table is off by, gas units: the car and the load, so a brake does not reset it
     self.reset()
 
   def reset(self):
@@ -115,7 +150,9 @@ class LeadHold:
     self.moving = False   # the held gas is on its way to the wanted one
     self.foot = 0.0
     self.settle_s = 0.0
+    self.low = 0.0        # low_share of this frame
     self.hill = None      # low-passed hill term
+    self.hill_now = None  # and the quick one of LOW_CREST_TAU
     self.plan = None      # low-passed planner request
     self.v_lead = None    # low-passed lead speed
     self.last_lead = None
@@ -131,8 +168,15 @@ class LeadHold:
       self.v_lead, self.holding, self.settle_s = None, False, 0.0
     self.v_lead = self._low_pass(self.v_lead, lead.v_lead, HOLD_LEAD_TAU)
 
+  def _hill_gas(self) -> float:
+    if self.low == 0.0:
+      return GAS_PER_HILL * self.hill
+    hill = self.hill + LOW_CREST_GAIN * min(self.hill_now - self.hill, 0.0)
+    return _mix(self.low, (LOW_GAS_PER_HILL if hill > 0.0 else LOW_GAS_PER_DESCENT) * hill, GAS_PER_HILL * self.hill)
+
   def _gas(self, accel: float, v_ego: float) -> float:
-    gas = flat_gas(v_ego) + GAS_PER_HILL * self.hill + GAS_PER_ACCEL * accel
+    gas = (flat_gas(v_ego) + self.low * self.level + self._hill_gas() +
+           GAS_PER_ACCEL * accel)
     gas -= self.cap_share * max(gas - self.cap_gas, 0.0)
     return float(np.clip(gas, GLIDE_GAS, HOLD_GAS_MAX))
 
@@ -147,7 +191,9 @@ class LeadHold:
     if not math.isfinite(plan_accel + v_ego + v_set + hill):
       self.reset()  # one bad number must not stay in the filters
       return None
-    self.hill = self._low_pass(self.hill, hill, HOLD_HILL_TAU)
+    self.low = low_share(v_ego)
+    self.hill = self._low_pass(self.hill, hill, _mix(self.low, LOW_HILL_TAU, HOLD_HILL_TAU))
+    self.hill_now = self._low_pass(self.hill_now, hill, LOW_CREST_TAU)
     self.plan = self._low_pass(self.plan, plan_accel, HOLD_PLAN_TAU)
     if lead is None or v_ego < HOLD_MIN_SPEED:
       self.holding, self.settle_s, self.last_lead, self.v_lead = False, 0.0, None, None
@@ -164,7 +210,8 @@ class LeadHold:
       self.holding = HOLD_PLAN_MIN <= plan_accel <= HOLD_PLAN_MAX and abs(speed_error) <= HOLD_BAND
     # adding gas for a negative plan behind a closing lead is the glide's job, so a hold never starts there
     closing_down = plan_accel < 0.0 and lead.closing > 0.0
-    trim = HOLD_SPEED_GAIN * speed_error + HOLD_PLAN_GAIN * max(self.plan, 0.0)
+    gap_plan = _mix(self.low, self.plan - LOW_PLAN_REST, max(self.plan, 0.0))
+    trim = _mix(self.low, LOW_SPEED_GAIN, HOLD_SPEED_GAIN) * speed_error + HOLD_PLAN_GAIN * gap_plan
     wanted = self._gas(float(np.clip(trim, -HOLD_TRIM_MAX, HOLD_TRIM_MAX)), v_ego)
     if not self.holding:
       ready = (HOLD_PLAN_MIN_IN <= plan_accel <= HOLD_PLAN_MAX_IN and abs(speed_error) <= HOLD_BAND_IN and not closing_down and
@@ -173,14 +220,20 @@ class LeadHold:
       if self.settle_s < HOLD_SETTLE_S:
         if closing_down or plan_accel < HOLD_PLAN_MIN:
           return None
-        return self._ramped(self._gas(plan_accel, v_ego), last_gas, HOLD_GAS_RISE if plan_accel <= HOLD_PLAN_MAX else GLIDE_GAS_RAMP)
+        # more gas for the same plan behind a lead that pulls away at low speed: getting up to speed must not be slower than on the lookup
+        speed_up = self.low * float(np.interp(-lead.closing, LOW_PULL_AWAY, (0.0, 1.0))) if plan_accel > 0.0 else 0.0
+        asked = plan_accel * _mix(speed_up, LOW_MAP_PER_ACCEL, GAS_PER_ACCEL) / GAS_PER_ACCEL
+        return self._ramped(self._gas(asked, v_ego), last_gas, HOLD_GAS_RISE if plan_accel <= HOLD_PLAN_MAX else GLIDE_GAS_RAMP)
       self.holding, self.moving, self.settle_s, self.foot = True, False, 0.0, wanted
+    # the level is wrong only when the speed and the gap say the same: right after a push or a hill they do not
+    if self.low > 0.0 and GLIDE_GAS < wanted < HOLD_GAS_MAX and speed_error * gap_plan > 0.0:
+      self.level = float(np.clip(self.level + GAS_PER_ACCEL * trim * self.low * self.dt / LOW_LEVEL_TAU, -LOW_LEVEL_MAX, LOW_LEVEL_MAX))
     error = wanted - self.foot
-    if abs(error) > HOLD_STILL:
+    if abs(error) > _mix(self.low, LOW_STILL, HOLD_STILL) or self.low > 0.0 and wanted <= GLIDE_GAS < self.foot:
       self.moving = True
     elif abs(error) < HOLD_STILL_END:
       self.moving = False
     if self.moving:
-      step = max(HOLD_SLEW, abs(error) / HOLD_CATCH_UP_S) * self.dt
+      step = max(_mix(self.low, LOW_SLEW if error > 0.0 else LOW_SLEW_DOWN, HOLD_SLEW), abs(error) / HOLD_CATCH_UP_S) * self.dt
       self.foot += float(np.clip(error, -step, step))
     return self._ramped(self.foot, last_gas)

@@ -33,7 +33,7 @@ load. On the highway:
     it is pedal-up regen and light brake requests (regen-only below about -0.5 m/s^2 on route 00000005--252bea28c6)
 Safety: the mode reshapes only a plan the cruise candidate made (BoschLongitudinal passes active=False for any other plan
 source: a lead, the e2e model, a stop, or an unknown or stale source), so every non-cruise plan takes the stock gas/brake
-path unchanged, brake hold included (behind a radar lead over 20 m/s bosch_lead_hold.py sends the gas of a lead or e2e plan
+path unchanged, brake hold included (behind a radar lead over 9.5 m/s bosch_lead_hold.py sends the gas of a lead or e2e plan
 that is not braking). Within cruise plans, any slowdown deeper than the dead zone's own ask (a ceiling the
 dead zone stepped aside for) brakes at the stock threshold, a gentler one is a zero-torque glide (on the highway the gas fades
 to it), and the driver's pedals end the mode.
@@ -148,7 +148,7 @@ SLOWED_TOL = 0.5 * MPH         # ... unless a lead, a curve or the model took mo
 # times a minute. The hold owns the gas itself, in GAS_COMMAND units, so nothing in between is out of reach:
 #   gas = HOLD_GAS(set speed) + trim + CENTER_GAIN * speed error + GRADE_GAS * grade
 # All numbers are fitted to one drive (2026-12-22) and SIMULATED ONLY, never driven (drive-analysis/cruise-study/REPORT.md).
-# The gas that holds a speed on a flat road (car model); trim learns the rest. bosch_lead_hold.py uses it too, from 20 m/s
+# The gas that holds a speed on a flat road (car model); trim learns the rest. bosch_lead_hold.py uses it too, blended in from 20 m/s
 HOLD_GAS_BP = [20.0, 22.0, 24.6, 26.8, 31.3, 35.8, 40.2]     # m/s (45, 49, 55, 60, 70, 80, 90 mph)
 HOLD_GAS_V = [77.0, 84.0, 93.0, 103.0, 126.0, 152.0, 184.0]
 # The gas at which the engine of the same drive was out of direct drive 25-30 % of the time. The learned declutch force alone put the

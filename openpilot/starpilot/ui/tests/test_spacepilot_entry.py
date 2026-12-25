@@ -155,7 +155,7 @@ def test_actual_c4_startup_redirect_only_yields_to_fresh_open_parked_game(monkey
   monkeypatch.setattr(main, 'ui_state', ui)
   monkeypatch.setattr(rl, 'get_time', lambda: 10.)
   owner = object.__new__(runtime_app.StarMiciMainLayout)
-  owner._prev_onroad, owner._prev_standstill = True, True
+  owner._prev_onroad, owner._moving = True, False
   owner._onroad_time_delay = 5.
   owner._onboarding_window = Mock()
   owner._home_layout = Mock()
@@ -168,7 +168,7 @@ def test_actual_c4_startup_redirect_only_yields_to_fresh_open_parked_game(monkey
   monkeypatch.setattr(gui_app, 'pop_widgets_to', pop)
   owner._handle_transitions()
   assert owner._onroad_time_delay is None
-  if condition in ('park', 'brake'):
+  if condition in ('park', 'brake', 'other_widget'):  # another open page, such as settings, stays too while the car stands
     pop.assert_not_called()
   else:
     assert pop.called

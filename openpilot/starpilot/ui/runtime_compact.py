@@ -111,6 +111,13 @@ class StarMiciMainLayout(MiciMainLayout):
       self._onroad_time_delay = None
     super()._handle_transitions()
 
+  def _keeps_open_page(self) -> bool:
+    from openpilot.starpilot.ui import runtime_app as runtime
+    from openpilot.starpilot.ui.spacepilot.native import SpacePilotPage
+
+    # The game keeps its own rule above: without a fresh, safe Park the startup redirect closes it.
+    return super()._keeps_open_page() and not isinstance(runtime.gui_app.get_active_widget(), SpacePilotPage)
+
   def _exit_spacepilot(self) -> None:
     # An unsafe game exit must reveal the existing road/alert presentation now,
     # including when engagement/alerts change while the car still reports Park.

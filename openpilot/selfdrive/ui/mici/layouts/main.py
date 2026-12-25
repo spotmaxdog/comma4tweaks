@@ -2,6 +2,7 @@ from functools import cached_property
 
 from openpilot.starpilot.ui.raylib import rl
 import openpilot.cereal.messaging as messaging
+from opendbc.car.structs import car
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
@@ -15,6 +16,9 @@ from openpilot.system.ui.lib.application import gui_app
 
 
 ONROAD_DELAY = 2.5  # seconds
+# The Accord's wheel sensors flicker around 0.003 m/s while parked: carState.standstill dropped three times a second there, and
+# each time closed the settings. Moving is a real speed, out of Park.
+MOVING_SPEED, STOPPED_SPEED = 0.5, 0.1  # m/s
 
 
 class MiciMainLayout(Scroller):
@@ -24,7 +28,7 @@ class MiciMainLayout(Scroller):
     self._pm = messaging.PubMaster(['bookmarkButton', 'userBookmark'])
 
     self._prev_onroad = False
-    self._prev_standstill = False
+    self._moving = False
     self._onroad_time_delay: float | None = None
     self._setup = False
 
@@ -135,16 +139,26 @@ class MiciMainLayout(Scroller):
         self._onroad_time_delay = None
         self._scroll_to(self._home_layout)
 
-    # FIXME: these two pops can interrupt user interacting in the settings
+    was_moving = self._moving
+    self._update_moving()
+
+    # A page the driver has open stays while the car stands: leaving standstill below closes it
     if ui_state.started and self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
-      gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
+      if not self._keeps_open_page():
+        gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
       self._onroad_time_delay = None
 
     # When car leaves standstill, pop nav stack and scroll to onroad
-    CS = ui_state.sm["carState"]
-    if ui_state.started and not CS.standstill and self._prev_standstill:
+    if ui_state.started and self._moving and not was_moving:
       gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
-    self._prev_standstill = CS.standstill
+
+  def _keeps_open_page(self) -> bool:
+    return not self._moving and gui_app.get_active_widget() is not self
+
+  def _update_moving(self):
+    CS = ui_state.sm["carState"]
+    parked = CS.gearShifter == car.CarState.GearShifter.park
+    self._moving = not parked and abs(CS.vEgo) > (STOPPED_SPEED if self._moving else MOVING_SPEED)
 
   def _on_interactive_timeout(self):
     # Don't pop if onboarding
@@ -153,7 +167,7 @@ class MiciMainLayout(Scroller):
 
     if ui_state.started:
       # Don't pop if at standstill
-      if not ui_state.sm["carState"].standstill:
+      if self._moving:
         gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
     else:
       # Screen turns off on timeout offroad, so pop immediately without animation

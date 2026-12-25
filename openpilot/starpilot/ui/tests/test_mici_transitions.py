@@ -16,7 +16,7 @@ from openpilot.selfdrive.ui.onroad import cameraview as base_cameraview
 def navigation(monkeypatch):
   clock = [0.0]
   callbacks = []
-  ui = NS(started=False, is_body=False, sm={'carState': NS(standstill=True)})
+  ui = NS(started=False, is_body=False, sm={'carState': NS(standstill=True, vEgo=0., gearShifter='drive')})
   gui = NS(widget_in_stack=Mock(return_value=False),
            pop_widgets_to=Mock(side_effect=lambda _, callback: callbacks.append(callback)))
   monkeypatch.setattr(main, 'ui_state', ui)
@@ -24,13 +24,14 @@ def navigation(monkeypatch):
   monkeypatch.setattr(main.rl, 'get_time', lambda: clock[0])
   view = object.__new__(main.MiciMainLayout)
   view._prev_onroad = False
-  view._prev_standstill = False
+  view._moving = False
   view._onroad_time_delay = None
   monkeypatch.setattr(view, '_onboarding_window', object(), raising=False)
   monkeypatch.setattr(view, '_home_layout', object(), raising=False)
   monkeypatch.setattr(view, '_car_onroad_layout', object(), raising=False)
   monkeypatch.setattr(view, '_body_onroad_layout', object(), raising=False)
   view._scroll_to = Mock()
+  gui.get_active_widget = lambda: view
   return NS(view=view, ui=ui, gui=gui, clock=clock, callbacks=callbacks)
 
 
@@ -51,7 +52,7 @@ def test_quick_onroad_offroad_cancels_pending_navigation(navigation):
 def test_offroad_standstill_change_does_not_pop_settings(navigation):
   n = navigation
   n.view._handle_transitions()
-  n.ui.sm['carState'].standstill = False
+  n.ui.sm['carState'].standstill, n.ui.sm['carState'].vEgo = False, 5.
   n.view._handle_transitions()
   n.gui.pop_widgets_to.assert_not_called()
   n.view._scroll_to.assert_not_called()
@@ -82,16 +83,45 @@ def test_deferred_scroll_rechecks_started_after_pop_animation(navigation, trigge
     n.clock[0] = 3.0
     n.view._handle_transitions()
   else:
-    n.ui.sm['carState'].standstill = False
+    n.ui.sm['carState'].standstill, n.ui.sm['carState'].vEgo = False, 5.
     if trigger == 'motion':
       n.view._handle_transitions()
     else:
+      n.view._moving = True
       n.view._on_interactive_timeout()
   assert len(n.callbacks) == 1
   n.ui.started = False
   n.view._handle_transitions()
   n.callbacks.pop()()
   n.view._scroll_to.assert_called_once_with(n.view._home_layout)
+
+
+def test_settings_stay_open_in_park(navigation):
+  # the Accord's wheel sensors flicker around 0.003 m/s while parked, so standstill drops three times a second
+  n = navigation
+  cs = n.ui.sm['carState']
+  settings = object()
+  n.gui.get_active_widget = lambda: settings
+  cs.gearShifter = 'park'
+  n.ui.started = True
+  for frame in range(600):
+    n.clock[0] = frame / 20
+    cs.standstill = frame % 7 != 0
+    cs.vEgo = 0. if cs.standstill else .003
+    n.view._handle_transitions()
+    if frame % 100 == 99:
+      n.view._on_interactive_timeout()
+  n.gui.pop_widgets_to.assert_not_called()
+  cs.gearShifter = 'drive'
+  n.view._handle_transitions()
+  n.gui.pop_widgets_to.assert_not_called()
+  cs.standstill, cs.vEgo = False, .6
+  n.view._handle_transitions()
+  assert n.gui.pop_widgets_to.call_count == 1, 'driving off shows the road'
+  for speed in (.4, .6, .3, .55):
+    cs.vEgo = speed
+    n.view._handle_transitions()
+  assert n.gui.pop_widgets_to.call_count == 1, 'once, also when it creeps'
 
 
 def test_onboarding_retains_navigation_ownership(navigation):

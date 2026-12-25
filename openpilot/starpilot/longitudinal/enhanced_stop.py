@@ -39,6 +39,10 @@ QUEUE_CLEAR_M = 5.0
 QUEUE_SIGN_RECENT_NS = 10_000_000_000
 QUEUE_MAX_SPEED_MPS = 6.0
 SIGN_DEPARTING_LEAD_MPS = 1.0
+# StopTune.queue_move_up: until the car has rolled this far from where it queued, RES or the gas only means "move up"
+QUEUE_MOVED_M = 1.5
+QUEUE_STOP_SHORT_M = 1.5   # stop this far before the remembered line
+QUEUE_MAX_DECEL = 1.5      # a driver who takes the car this close to the line this fast is driving through it
 MODEL_SIGN_FINISH_DISTANCE_M = 2.0
 MODEL_SIGN_FINISH_SPEED_MPS = 2.0
 MODEL_SIGN_APPROACH_DECEL = 2.6
@@ -75,6 +79,9 @@ class StopTune:
   approach_profile: tuple[tuple[float, ...], tuple[float, ...]] | None = None
   horizon_bias_m: float = 0.0
   ceiling_drop_mps2: float | None = None
+  # Queued behind a car at a sign (owner 2026-12-24): the driver's RES or gas to move up keeps the remembered line, the car stops
+  # at that line instead of the handoff and offset short of it, and the car ahead only blocks it until it is clear of the line.
+  queue_move_up: bool = False
 
 
 def _interp(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
@@ -104,7 +111,7 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HONDA_ACCORD':
     # owner 2026-12-21: two false stops. A short model path (64-110 m) read as a light while the model never planned under
     # 5 m/s; every real stop on those drives had the plan below 4.3 m/s from the first braking frame (8 replayed episodes).
-    return StopTune(model_stop_speed_mps=5.0)
+    return StopTune(model_stop_speed_mps=5.0, queue_move_up=True)
   if fingerprint == 'FORD_F_150_LIGHTNING_MK1':
     return StopTune(approach_profile=LIGHTNING_APPROACH, horizon_bias_m=LIGHTNING_HORIZON_BIAS_M, ceiling_drop_mps2=1.2)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
@@ -217,6 +224,8 @@ class EnhancedStop:
     self.preview_tracking = False
     self.queue_sign_ns = 0
     self.queue_line = None
+    self.queue_start = 0.0      # queue_line where the car last stood in the queue
+    self.queue_press = False    # the driver's press that moves the car up is still down
     self.rolling_queue_track = None
     self.rolling_queue_source_ns = 0
     self.waypoint_sign_ns = 0
@@ -258,16 +267,27 @@ class EnhancedStop:
     estimates = [value for value in (self.dash_distance, self.vision_distance) if value is not None]
     return sum(estimates) / len(estimates) if estimates else None
 
-  def _queue_step(self, frame: StopFrame, now: int, travel: float, lead_blocked: bool):
+  @property
+  def _queue_waiting(self) -> bool:
+    """Still where the car queued: it has not moved up to the line yet."""
+    return self.queue_line is not None and self.queue_start - self.queue_line < QUEUE_MOVED_M
+
+  def _queue_step(self, frame: StopFrame, now: int, travel: float, lead_blocked: bool, tune: StopTune):
     if frame.sign and lead_blocked:
       self.queue_sign_ns = now
     queued_lead = frame.lead_present and frame.lead_speed_mps < 1.0 and frame.lead_distance_m < QUEUE_LEAD_MAX_M
     arm = frame.standstill and self.queue_sign_ns and now - self.queue_sign_ns <= QUEUE_SIGN_RECENT_NS
     if queued_lead and (arm or self.queue_line is not None) and self.rolling_queue_track is None:
-      self.queue_line = frame.lead_distance_m + QUEUE_LEAD_LENGTH_M
+      self.queue_line = self.queue_start = frame.lead_distance_m + QUEUE_LEAD_LENGTH_M
     elif self.queue_line is not None:
       self.queue_line -= travel
-    if self.queue_line is not None and (frame.pedal_override or frame.resume_requested or self.queue_line <= 0 or
+    driver = frame.pedal_override or frame.resume_requested
+    keep = False
+    if tune.queue_move_up and self.queue_line is not None:
+      room = max(self.queue_line - QUEUE_STOP_SHORT_M, .1)
+      keep = driver and (self._queue_waiting or self.queue_press) and frame.speed_mps ** 2 <= 2 * QUEUE_MAX_DECEL * room
+    self.queue_press = keep
+    if self.queue_line is not None and (driver and not keep or self.queue_line <= 0 or
                                         frame.speed_mps > QUEUE_MAX_SPEED_MPS):
       self.queue_line = None
 
@@ -466,17 +486,22 @@ class EnhancedStop:
       frame = replace(frame, sign=False, dashboard_sign=False)
     sign_estimate = self._sign_estimate(frame, now, max(0.0, speed) * dt)
     lead = frame.tracking_lead or (frame.lead_present and 0.0 < frame.lead_distance_m < tune.lead_veto_m)
-    self._queue_step(frame, now, max(0.0, speed) * dt, lead)
+    self._queue_step(frame, now, max(0.0, speed) * dt, lead, tune)
     rolling_queue_clear = self._rolling_queue_clear(frame, now, tune)
-    if lead and self._sign_outranks_lead(frame, speed):
+    queue_waiting = tune.queue_move_up and self._queue_waiting
+    past_line = bool(tune.queue_move_up and self.queue_line is not None and frame.lead_present and
+                     frame.lead_distance_m >= self.queue_line + QUEUE_CLEAR_M)
+    if lead and (past_line or self._sign_outranks_lead(frame, speed)):
       lead = False
     if lead and not rolling_queue_clear and self.standstill_reason not in ('sign', 'manual'):
       queue_sign_ns, queue_line = self.queue_sign_ns, self.queue_line
+      queue_start, queue_press = self.queue_start, self.queue_press
       rolling_queue_track, rolling_queue_source_ns = self.rolling_queue_track, self.rolling_queue_source_ns
       override_until_ns = self.override_until_ns
       self.reset()
       self.last_model_ns, self.previously_enabled = now, True
       self.queue_sign_ns, self.queue_line = queue_sign_ns, queue_line
+      self.queue_start, self.queue_press = queue_start, queue_press
       self.rolling_queue_track, self.rolling_queue_source_ns = rolling_queue_track, rolling_queue_source_ns
       self.override_until_ns = override_until_ns
       return StopPlan(model_ns=now)
@@ -540,7 +565,9 @@ class EnhancedStop:
     go_scene = available and horizon >= 50.0 and not frame.raw_model_stopped and not frame.model_should_stop
     held_before = self.previously_enabled and self.standstill_reason is not None
     engaged_stopped = not self.previously_enabled and frame.standstill
-    if frame.standstill and self.sign_confirmed and self.standstill_reason != 'sign':
+    if queue_waiting and frame.standstill:
+      pass  # queued, not at the line: the stop behind the car ahead and the resume window hold the car here
+    elif frame.standstill and self.sign_confirmed and self.standstill_reason != 'sign':
       self.standstill_since_ns = now
       self.standstill_reason = 'sign'
       self.distance = 0
@@ -561,7 +588,9 @@ class EnhancedStop:
       self.resume_until_ns = now + 6_000_000_000
     if abs(speed) >= 2.0 or frame.lead_present or frame.tracking_lead:
       self.resume_until_ns = 0
-    driver_release = frame.pedal_override or frame.resume_requested
+    if self.queue_press and frame.standstill and frame.resume_requested and not frame.lead_present:
+      self.resume_until_ns = now + 6_000_000_000
+    driver_release = (frame.pedal_override or frame.resume_requested) and not self.queue_press
     if self.standstill_reason is not None and (driver_release or hold_expired):
       self.override_until_ns = now + 10_000_000_000
       self._clear_standstill()
@@ -678,6 +707,8 @@ class EnhancedStop:
             self.sign_approach_decel = frame.acceleration_mps2
         if self.queue_line is not None and self.sign_confirmed:
           self.distance = self.queue_line
+          if tune.queue_move_up:  # what follows takes the handoff and the offset off again
+            self.distance += tune.handoff_m - offset - tune.distance_bias_m - QUEUE_STOP_SHORT_M
         if tune.distance_control and self.stop_requested:
           self.distance = min(self.distance, terminal_distance)
         effective = self.distance + offset + tune.distance_bias_m

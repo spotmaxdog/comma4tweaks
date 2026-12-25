@@ -42,7 +42,8 @@ from openpilot.starpilot.ui.onroad_cem_gauge import AetherGauge
 from openpilot.starpilot.ui.live_developer_sidebar import render_sidebar as render_live_sidebar
 from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, is_personality_notice, manual_slc_confirmation, slc_action_occludes
-from openpilot.starpilot.ui.onroad_drive_notes import gap_color, gap_text, notes_box
+from openpilot.starpilot.ui.onroad_drive_notes import below_speed, gap_color, gap_text, notes_box
+from openpilot.starpilot.ui.large_speed_geometry import speed_size
 from openpilot.starpilot.ui.onroad_light_stop_timer import clock_color, format_clock, pill_position, pill_size
 from openpilot.starpilot.ui.onroad_stopped_timer import duration_color, duration_text, timer_size
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
@@ -812,6 +813,10 @@ class OnroadView:
       return
     profile = str(self.fonts.profile)
     x, y, room, height = notes_box(profile, self.projection_viewport[0] if self.projection_viewport else state.viewport_width)
+    if self.projection_viewport:
+      placed = state.customization["layouts"]["large"]["current_speed"]
+      size = speed_size(state.customization, placed, projection=True)
+      y = below_speed((placed["x"] + (self.projection_viewport[0] - 1860) / 2, placed["y"], *size) if placed["enabled"] else None, self.projection_viewport[0])
     stacked = profile != "large"
     line, pad, space = (height / 2, 8, 0) if stacked else (height, 24, 32)
     size = round(line * (0.8 if stacked else 0.66))

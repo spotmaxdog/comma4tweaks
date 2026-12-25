@@ -92,6 +92,10 @@ def native_dependencies():
   from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites
   from openpilot.starpilot.system.starport.projection_now_playing import ProjectionNowPlayingFeed
   from openpilot.starpilot.system.starport.media_audio import music_control
+  from openpilot.starpilot.system.starport.projection_menu import ProjectionMenu
+  from openpilot.starpilot.system.starport.projection_places import ProjectionPlaces
+  from openpilot.starpilot.system.starport.projection_settings_link import SettingsClient
+  from openpilot.starpilot.ui.projection_settings import standing
   from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
   from openpilot.starpilot.ui.onroad_jetlink import gpu_inputs
 
@@ -142,7 +146,14 @@ def native_dependencies():
     rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     return texture
 
-  return SimpleNamespace(rl=rl, ui_state=ui_state, camera=ProjectionRoadCamera,
+  def menu(fonts, viewport):
+    try:
+      link = SettingsClient()
+    except OSError:
+      link = None  # destinations still work
+    return ProjectionMenu(rl, fonts, FontRole, viewport, ProjectionPlaces(), link)
+
+  return SimpleNamespace(rl=rl, ui_state=ui_state, camera=ProjectionRoadCamera, menu=menu, standing=standing,
                          onroad=OnroadView, monitor=DriverMonitorLayer,
                          fonts=lambda profile, directory, **kwargs: BitmapFonts(
                            profile, directory, shared_fonts=shared_gui_fonts(directory), **kwargs),
@@ -252,6 +263,10 @@ class ProjectionOnroad:
         self.favorites.card_bounds = getattr(getattr(self.onroad, 'navigation', None), 'bounds', None)
         self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
         self._resources.callback(self.favorites.close)
+      self.menu = None
+      if getattr(native, 'menu', None) is not None:
+        self.menu = native.menu(self.fonts, viewport)
+        self._resources.callback(self.menu.close)
     except BaseException:
       self._resources.close()
       raise
@@ -570,6 +585,7 @@ class ProjectionOnroad:
       # Touch hit-tests read viewport_width; the view draws at the car canvas width (1920 for a 1280x720 head unit).
       if state.viewport_width != self.width:
         state = replace(state, viewport_width=self.width)
+      real_alert = state.alert  # the notices added below are only news
       state = self._with_certificate_notice(self._with_reconnect_notice(state, now_ns), now_ns)
       state = self._with_bookmark_notice(state, now_ns)
       self._state = self._with_mode_notice(state, now_ns)
@@ -577,6 +593,7 @@ class ProjectionOnroad:
         self._state = self._slc_input.present(self._state)
       self.onroad.render(self._state)
       self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._draw_menu(real_alert)
     else:
       self._state = None
       if self.favorites is not None:
@@ -592,11 +609,25 @@ class ProjectionOnroad:
         self.onroad.uniden.feed.set_enabled(False)
       self._standby()
       self.exit.draw(self.exit.document_placement(self.customization))
+      self._draw_menu(None)
+
+  def _draw_menu(self, alert):
+    if self.menu is None:
+      return
+    document = self.favorites.document if self.favorites is not None else None
+    if alert is not None and alert.size == self.native.alert_size.NONE:
+      alert = None
+    self.menu.update(document, self.native.standing(self.native.ui_state, time.monotonic_ns()), alert)
+    self.menu.draw(self.customization)
 
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
     for event in events:
+      if event.kind == 'cancel' and self.menu is not None:
+        self.menu.cancel()
       x, y = event.x * self.width, event.y * self.height
+      if self.menu is not None and event.kind != 'cancel' and self.menu.touch(event.kind, x, y):
+        continue
       if self.exit.touch(event.kind, x, y, placed):
         if self.favorites is not None:
           self.favorites.cancel()
@@ -678,6 +709,8 @@ class ProjectionOnroad:
     if getattr(self.onroad, 'uniden', None):
       self.onroad.uniden.touch('cancel', 0, 0, None)
     self.exit.cancel()
+    if self.menu is not None:
+      self.menu.cancel()
     if self.now_playing_touch is not None:
       self.now_playing_touch.cancel()
     if self._slc_input is not None:

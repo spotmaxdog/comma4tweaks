@@ -76,6 +76,22 @@ def test_search_sessions_stop_at_the_free_allowance(owner):
   assert read_usage(owner.root / 'mapbox-usage')['searchSessions']['used'] == limit + 1, "and is still counted"
 
 
+def test_two_processes_count_together(tmp_path):
+  galaxy, car = MonthlyBudget('searchSessions', tmp_path), MonthlyBudget('searchSessions', tmp_path)
+  galaxy.spend(400)
+  car.spend(50)
+  galaxy.spend()
+  assert read_usage(tmp_path)['searchSessions']['used'] == 451
+  car.spend(44)
+  with pytest.raises(BudgetExhausted):
+    galaxy.spend()
+  galaxy.flush_every = 25
+  galaxy.spend(3, enforce=False)
+  car.spend(enforce=False)
+  galaxy.flush()
+  assert read_usage(tmp_path)['searchSessions']['used'] == 499
+
+
 def test_budget_counts_persist_and_reset_monthly(tmp_path):
   now = [1_790_000_000.0]
   budget = MonthlyBudget('directions', tmp_path, clock=lambda: now[0])

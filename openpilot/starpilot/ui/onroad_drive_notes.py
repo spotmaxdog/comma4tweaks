@@ -132,6 +132,14 @@ def gap_color(gap_s: float) -> tuple[int, int, int]:
   return (255, 90, 80) if gap_s < VERY_CLOSE_S else (255, 190, 60)
 
 
+def below_speed(speed: tuple[float, float, float, float] | None, viewport_width: float) -> float:
+  """The car screen's y: its speed usually stands where the comma has room, so the box goes under it. speed: x, y, width, height."""
+  x, y, width, height = notes_box("large", viewport_width)
+  if speed is None or speed[0] >= x + width or speed[0] + speed[2] <= x or not speed[1] < y + height or speed[1] + speed[3] <= y:
+    return y
+  return min(speed[1] + speed[3] + 8, 440 - 8 - height)  # above the stoplight timer
+
+
 def notes_box(profile: str, viewport_width: float = 2160.0) -> tuple[float, float, float, float]:
   """The most room (x, y, width, height): the free space at the top, between the speed on the left and the sign or wheel on the right.
   Large puts both on one line, compact stacks them."""

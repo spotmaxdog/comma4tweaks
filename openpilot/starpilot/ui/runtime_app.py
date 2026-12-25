@@ -87,6 +87,7 @@ from openpilot.starpilot.controllers.wheel_actions import SCREEN_OFF_ACTION, Whe
 from openpilot.starpilot.ui.wheel_input import onroad_action_context
 from openpilot.starpilot.system.starport.projection_bookmark import BookmarkReceiver
 from openpilot.starpilot.system.starport.projection_slc_action import SlcActionReceiver
+from openpilot.starpilot.system.starport.projection_settings_link import SettingsServer
 from openpilot.starpilot.controllers.mode_actions import ModeActionPublisher, producer_available, authority as mode_action_authority
 from openpilot.starpilot.favorites.actions import (BOOKMARK, CYCLE_PERSONALITY, INCREASE_SPEED, DECREASE_SPEED, SET_SPEED,
                                                   FORCE_COAST, PULSE_GLIDE, DISENGAGE, TOGGLE_AOL, TRAFFIC, SWITCHBACK, SCREEN_OFF,
@@ -328,6 +329,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._favorite_claimed = False
     self._projection_bookmarks = None
     self._projection_slc = None
+    self._projection_settings_server = None
+    self._projection_settings = False  # only during one answer to the car screen
     if getattr(ui_state, 'replay_clock', None) is None:
       try:
         self._projection_bookmarks = BookmarkReceiver()
@@ -337,6 +340,10 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         self._projection_slc = SlcActionReceiver()
       except OSError:
         pass  # Car-screen speed-limit taps stay unavailable without affecting the native UI.
+      try:
+        self._projection_settings_server = SettingsServer()
+      except OSError:
+        pass  # The car screen's settings pages stay unavailable without affecting the native UI.
     self.onroad_map = self.onroad_jetlink = None
     if profile == Profile.LARGE:
       self.uniden = self.view.onroad.uniden.activate(self)
@@ -571,6 +578,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       cast('Callable[[], None]', publish)()
 
   def _poll_projection_slc(self, now_ns):
+    if (settings := getattr(self, '_projection_settings_server', None)) is not None:
+      from openpilot.starpilot.ui.projection_settings import answer
+      settings.poll(lambda request: answer(self, ui_state, request))
     receiver = getattr(self, '_projection_slc', None)
     if receiver is None:
       return
@@ -703,7 +713,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     return self.confirmed_offroad() or bool(drive_state is not None and drive_state.physical.allowed())
 
   def _settings_preference_authority(self) -> bool:
-    return self._mode == ShellMode.SETTINGS
+    return self._mode == ShellMode.SETTINGS or getattr(self, '_projection_settings', False)
 
   def _feature_authority(self, group: str) -> bool:
     preference_authority = self._settings_preference_authority() or (
@@ -1772,6 +1782,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     if receiver := getattr(self, '_projection_slc', None):
       receiver.close()
       self._projection_slc = None
+    if server := getattr(self, '_projection_settings_server', None):
+      server.close()
+      self._projection_settings_server = None
     self._aol_save_closed = True
     if pending := getattr(self, "_aol_save", None):
       pending.cancel.set()

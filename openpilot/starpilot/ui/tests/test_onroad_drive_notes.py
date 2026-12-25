@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from openpilot.starpilot.ui.onroad_drive_notes import (CAR_AHEAD, CURVE, LIMIT, OTHER, SET_SPEED, STOP, GapMeter, SlowNote,
+from openpilot.starpilot.ui.onroad_drive_notes import (CAR_AHEAD, CURVE, LIMIT, OTHER, SET_SPEED, STOP, GapMeter, SlowNote, below_speed,
                                                        gap_text, notes_box, slow_reason)
 
 V = 30.0
@@ -121,3 +121,10 @@ def test_the_view_shows_both_from_the_messages():
   assert shown(NS(show_gap_meter=True, show_slowdown_notes=False), plan) == (1.2, None)
   assert shown(both, plan, State(longitudinal_overridden=True)) == (1.2, None)
   assert shown(both, NS(), radar=NS()) == (None, None)
+
+
+def test_the_box_goes_under_a_speed_that_stands_in_its_place():
+  assert below_speed((670, 30, 580, 300), 1920) == 338  # the car screen's own default
+  assert below_speed((670, 30, 580, 420), 1920) + 76 <= 440  # the stoplight timer starts there
+  for elsewhere in (None, (30, 30, 580, 300), (670, 700, 580, 300)):
+    assert below_speed(elsewhere, 1920) == notes_box("large", 1920)[1]

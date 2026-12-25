@@ -41,6 +41,7 @@ QUEUE_MAX_SPEED_MPS = 6.0
 SIGN_DEPARTING_LEAD_MPS = 1.0
 # StopTune.queue_move_up: until the car has rolled this far from where it queued, RES or the gas only means "move up"
 QUEUE_MOVED_M = 1.5
+LIGHT_LINE_FORWARD_M = 3.0
 QUEUE_STOP_SHORT_M = 1.5   # stop this far before the remembered line
 QUEUE_MAX_DECEL = 1.5      # a driver who takes the car this close to the line this fast is driving through it
 MODEL_SIGN_FINISH_DISTANCE_M = 2.0
@@ -82,6 +83,9 @@ class StopTune:
   # Queued behind a car at a sign (owner 2026-12-24): the driver's RES or gas to move up keeps the remembered line, the car stops
   # at that line instead of the handoff and offset short of it, and the car ahead only blocks it until it is clear of the line.
   queue_move_up: bool = False
+  # A light stop follows the model's current stop point (low-passed over this long) instead of the shortest one it ever showed,
+  # up to LIGHT_LINE_FORWARD_M past where it was committed. None: the shortest. The model's own braking applies either way.
+  light_range_tau_s: float | None = None
 
 
 def _interp(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
@@ -111,7 +115,9 @@ def vehicle_tune(fingerprint: str) -> StopTune:
   if fingerprint == 'HONDA_ACCORD':
     # owner 2026-12-21: two false stops. A short model path (64-110 m) read as a light while the model never planned under
     # 5 m/s; every real stop on those drives had the plan below 4.3 m/s from the first braking frame (8 replayed episodes).
-    return StopTune(model_stop_speed_mps=5.0, queue_move_up=True)
+    # owner 2026-12-24: a light stop 15 m short. Over 23 of the owner's own stops with no lead the model's path ended within about
+    # 1 m of the stop (median; quartiles -2 / +5 m), so 4 m is margin enough, and the shortest reading (median -4 m) is not it.
+    return StopTune(model_stop_speed_mps=5.0, queue_move_up=True, handoff_m=4.0, light_range_tau_s=1.0)
   if fingerprint == 'FORD_F_150_LIGHTNING_MK1':
     return StopTune(approach_profile=LIGHTNING_APPROACH, horizon_bias_m=LIGHTNING_HORIZON_BIAS_M, ceiling_drop_mps2=1.2)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
@@ -664,6 +670,9 @@ class EnhancedStop:
             horizon > self.distance + 3 and (tune.reanchor_speed_tolerance is None or self.entry_speed is None or
                                             speed >= self.entry_speed - tune.reanchor_speed_tolerance)):
           self.distance = horizon
+        elif available and tune.light_range_tau_s is not None and self.from_light and not self.sign_seen and self.commit_line_m is not None:
+          self.distance += (horizon - self.distance) * dt / tune.light_range_tau_s
+          self.distance = min(self.distance, self.commit_line_m + LIGHT_LINE_FORWARD_M)
         elif available:
           self.distance = min(self.distance, horizon)
         self.distance_cap = max(0.0, self.distance_cap - speed * dt)

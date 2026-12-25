@@ -178,6 +178,27 @@ HIGH_GLIDE_SPAN = 2.0 * MPH    # GLIDE_GAS from this far under the over-speed br
 HIGH_GLIDE_RATE = 50.0         # units/s
 
 
+# Low-speed hold (owner 2026-12-24, 35 mph on a clear road: LOAD and GLIDE switched gas 20 <-> 200 21 times a minute while the speed
+# needed about 108). The same still foot as on the highway, for the bands too narrow for it: tighter, since the band is only
+# 2.2 mph under and about 3.5 over, and with all of a hill's gas. SIMULATED ONLY.
+CITY_HOLD_MIN_SET = 10.9        # m/s, a displayed 25 mph
+CITY_HOLD_BP = [11.0, 15.6, 22.0, 26.0]   # m/s
+CITY_HOLD_V = [85.0, 95.0, 95.0, 103.0]   # start value; trim finds the rest within half a minute
+CITY_CENTER_GAIN = 45.0         # gas per m/s: a speed error closes in about 10 s
+CITY_TRIM_TAU = 12.0            # s
+CITY_TRIM_RANGE = (-75.0, 120.0)
+CITY_GRADE_GAS = 380.0          # gas per m/s^2 of grade: all of it
+CITY_GRADE_TAU = 1.0            # s
+CITY_DEAD_GAS, CITY_DONE_GAS = 12.0, 3.0
+CITY_GAS_RATE = 40.0            # units/s
+CITY_FADE = 0.5                 # m/s over the band top in which the gas fades to the glide gas
+CITY_MAX_GAS = 330.0            # a 5 % climb at 35 mph; more than this is RECOVER's job
+
+
+def city_hold_applies(band: Band, v_set: float) -> bool:
+  return v_set >= CITY_HOLD_MIN_SET and not edge_load_applies(band)
+
+
 def edge_load_applies(band: Band) -> bool:
   return band.highway and band.below >= EDGE_MIN_BAND
 
@@ -587,12 +608,67 @@ class HighwayThrottle:
     return gas + float(np.clip(miss, -down * dt, up * dt))
 
 
+class CityHold:
+  """The cruise gas at set speeds under the highway hold's. It decides gas only: brakes, and the push from below the band, are
+  decided without it."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.trim = 0.0
+    self.clear()
+
+  def clear(self):
+    self.v_set = None
+    self.approach = True    # on the way up to the set speed the plan drives
+    self.moving = self.taking_over = True
+    self.idle_s = 0.0
+    self.v_hold = self.hill = None
+
+  def idle(self):
+    self.taking_over = self.moving = True
+    self.idle_s += self.dt
+    if self.idle_s > EDGE_MEMORY_S:
+      self.clear()
+
+  def update(self, plan_force: float, v_ego: float, v_set: float, band: Band, cap: float, hill: float, last_gas: float, gas_of,
+             ease: float) -> float | None:
+    if self.v_set is None or abs(v_set - self.v_set) > 0.1:
+      self.clear()
+      self.v_set = v_set
+    self.idle_s = 0.0
+    short = v_set - v_ego
+    self.v_hold = v_ego if self.v_hold is None else self.v_hold + (v_ego - self.v_hold) * self.dt / HOLD_SPEED_TAU
+    self.hill = hill if self.hill is None else self.hill + (hill - self.hill) * self.dt / CITY_GRADE_TAU
+    if short > band.below:
+      self.approach = True    # RECOVER
+    error = v_set - self.v_hold
+    center = CITY_CENTER_GAIN * error
+    want = float(np.interp(v_set, CITY_HOLD_BP, CITY_HOLD_V)) + self.trim + center + CITY_GRADE_GAS * self.hill
+    fade = float(np.interp(-short, (band.above, band.above + CITY_FADE), (1.0, 0.0)))
+    want = GLIDE_GAS + min(ease, fade) * (float(np.clip(want, GLIDE_GAS, CITY_MAX_GAS)) - GLIDE_GAS)
+    if self.approach and short <= band.below and (short <= RECOVER_END_TOL or gas_of(min(plan_force, cap)) <= want):
+      self.approach = False
+    if self.approach:
+      self.taking_over = self.moving = True
+      return None
+    if ease == 1.0 and fade == 1.0 and (GLIDE_GAS < want < CITY_MAX_GAS or (center > 0.0) == (want <= GLIDE_GAS)):
+      self.trim = float(np.clip(self.trim + center * self.dt / CITY_TRIM_TAU, *CITY_TRIM_RANGE))
+    gas = max(GLIDE_GAS, last_gas)  # in this order a NaN is dropped
+    miss = want - gas
+    self.moving = abs(miss) > (CITY_DONE_GAS if self.moving else CITY_DEAD_GAS)
+    self.taking_over = self.taking_over and self.moving
+    if not self.moving:
+      return gas
+    down = GLIDE_GAS_RAMP if ease < 1.0 or self.taking_over else CITY_GAS_RATE
+    return gas + float(np.clip(miss, -down * self.dt, (GLIDE_GAS_RAMP if self.taking_over else CITY_GAS_RATE) * self.dt))
+
+
 class DriveWithLoad:
   def __init__(self, dt: float, profile: str | None = DEFAULT_PROFILE):
     self.dt = dt
     self.profile = profile
     self.declutch = DeclutchLearner(dt)
     self.throttle = HighwayThrottle(dt)
+    self.city = CityHold(dt)
     self.band = CITY_BAND
     self.cap = CITY_LOAD_CAP
     self.reset()
@@ -634,7 +710,9 @@ class DriveWithLoad:
     cruise_only = plan_accel is not None and plan_accel >= own - CRUISE_TRIM_TOL
     ease = ceiling_ease(plan_accel, own, brake_force - (plan_accel or 0.0))
     in_range = long_state == LongCtrlState.pid and v_ego >= MIN_SPEED and v_set > 0.0
-    can_hold = in_range and ease > 0.0 and edge_load_applies(band) and road_load is not None and gas_of is not None
+    steady = in_range and ease > 0.0 and road_load is not None and gas_of is not None
+    can_hold = steady and edge_load_applies(band)
+    can_city = steady and city_hold_applies(band, v_set)
     edge = max(EDGE_LOAD_FRACTION * self.declutch.estimate(v_ego), self.cap)
     if not (active and in_range):
       self.reset()
@@ -642,6 +720,7 @@ class DriveWithLoad:
         self.gas = self.throttle.update(plan_force, v_ego, v_set, band, self.cap, edge, hill, last_gas, gas_of, ease)
       else:
         self.throttle.idle(plan_accel)
+      self.city.idle()
       return plan_force, True
 
     overspeed = speed_error > band.above + band.overspeed_margin
@@ -656,6 +735,7 @@ class DriveWithLoad:
       self.hold_braking = False
     if self.braking:
       self.throttle.idle(None if cruise_only else plan_accel, same_episode=cruise_only)
+      self.city.idle()
       self.recovering, self.gliding_down = False, False
       # brake/glide hysteresis on the deeper (unshaped) ask: brakes under OVERSPEED_GLIDE_FORCE, zero-torque glide again
       # only above OVERSPEED_GLIDE_RESUME. A force between them never goes through the gas lookup (force -0.1 is gas
@@ -680,6 +760,10 @@ class DriveWithLoad:
       self.gas = self.throttle.update(plan_force, v_ego, v_set, band, self.cap, edge, hill, last_gas, gas_of, ease)
     else:
       self.throttle.idle(plan_accel)  # a real slowdown, if a gentle one: the plan drives again on this frame
+    if can_city:
+      self.gas = self.city.update(plan_force, v_ego, v_set, band, self.cap, hill, last_gas, gas_of, ease)
+    else:
+      self.city.idle()
     if self.gas is not None:
       self.recovering = self.gliding_down = self.gliding = False
       # past the edge a kickdown is expected and its force says nothing about the declutch point

@@ -296,15 +296,13 @@ def test_a_displayed_58_has_the_hold():
   assert h.gas > 250.0 and vs - 2.2 * MPH > bc.HIGHWAY_FLOOR
 
 
-def test_city_and_narrow_highway_bands_have_no_hold():
-  for vs in (40 * MPH, 57 * MPH):
+def test_city_and_narrow_highway_bands_are_the_low_speed_holds():
+  for vs, profile in ((40 * MPH, None), (57 * MPH, None), (VS, "city")):
     h = Hold()
+    if profile:
+      h.d.profile = profile
     h.run(1.0, 0.0, vs=vs, force=0.05, plan_accel=0.0)
-    assert h.d.gas is None and h.d.mode == MODE_LOAD
-  h = Hold()
-  h.d.profile = "city"
-  h.step(0.0, force=0.05, plan_accel=0.0)
-  assert h.d.gas is None
+    assert h.d.mode == MODE_HOLD and h.d.throttle.v_set is None and h.d.city.v_set == vs
 
 
 def test_planner_asks_for_the_edge_near_the_band_bottom_only():

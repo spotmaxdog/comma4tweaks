@@ -264,6 +264,7 @@ class UnidenWidget:
     self.runtime_active = False
     self.preview_data = None
     self.visible_until = 0.
+    self.alerting = False  # an alert is on the card, not only the card on the screen
     self.session = None
     self.claimed = False
 
@@ -280,7 +281,7 @@ class UnidenWidget:
 
   def render(self, state):
     p = self.placement(state)
-    self.visible_until = 0.
+    self.visible_until, self.alerting = 0., False
     if self.session is None:  # the comma shell drives its own feed
       self.feed.set_enabled(self.runtime_active)
     data = self.preview_data or self.feed.snapshot()
@@ -296,7 +297,7 @@ class UnidenWidget:
     alerts = shown_alerts(data.get('alerts', []), data.get('config', {}))
     if not alerts and config.get('hide_when_no_alert', True):
       return
-    self.visible_until = time.monotonic() + 1
+    self.visible_until, self.alerting = time.monotonic() + 1, bool(alerts)
     scale = card_scale(config)
     if scale == 1:
       self._card(state, data, alerts, config, p['x'], p['y'])

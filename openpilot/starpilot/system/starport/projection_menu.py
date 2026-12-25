@@ -87,12 +87,12 @@ class ProjectionMenu:
     if not self.open:
       self.standing = standing
       return
-    if closes and (standing or self.tab != 'typing'):
+    if closes and self.tab != 'typing':
       self.close_menu()
       return
     if self.blocked:
       self.cancel()
-    if standing or self.blocked or self._press is not None:
+    if standing or self.blocked:
       self._used = self.places.clock()
     elif self.places.clock() - self._used > (LEFT_TYPING_S if self.tab == 'typing' else LEFT_OPEN_S):
       self.close_menu()

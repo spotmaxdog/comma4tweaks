@@ -620,7 +620,7 @@ class ProjectionOnroad:
     if alert is not None and alert.size == self.native.alert_size.NONE:
       alert = None
     uniden = getattr(self.onroad, 'uniden', None)
-    warning = self._state is not None and (self._pip_showing or uniden is not None and uniden.visible_until > 0)
+    warning = self._state is not None and (self._pip_showing or uniden is not None and uniden.alerting)
     self.menu.update(document, self.native.standing(self.native.ui_state, time.monotonic_ns()), alert, warning)
     self.menu.draw(self.customization)
 

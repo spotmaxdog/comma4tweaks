@@ -506,3 +506,25 @@ def test_the_blind_spot_camera_and_radar_alerts_are_not_covered_while_moving(scr
   assert not screen.frame() and screen.menu.open
   screen.warning = False
   assert screen.frame() and screen.menu.text == 'q'
+
+
+def test_a_critical_alert_at_a_stop_hides_the_keyboard_and_keeps_the_text(screen):
+  screen.tap('open')
+  screen.tap('tab', 'typing')
+  screen.tap('key', 'q')
+  screen.alert = OnroadAlert(AlertSize.SMALL, 'Brake!', critical=True)
+  assert not screen.frame() and not screen.menu._regions
+  screen.alert = None
+  assert screen.frame() and screen.menu.text == 'q'
+
+
+def test_a_lost_finger_up_does_not_keep_the_menu_open(screen):
+  now = [100.]
+  screen.menu.places.clock = lambda: now[0]
+  screen.standing = False
+  screen.tap('open')
+  x, y, *_ = next(region for region in screen.menu._regions if region[4][0] == 'tab')
+  screen.menu.touch('down', x + 20, y + 20)
+  now[0] += 100
+  screen.frame()
+  assert not screen.menu.open

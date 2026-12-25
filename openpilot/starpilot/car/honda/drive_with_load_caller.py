@@ -117,7 +117,7 @@ def follow_lead(sm, now_ns: int | None = None):
 
 def update(card, now_ns: int | None = None) -> None:
   """now_ns: card's own clock for this frame (replay-aware), the clock the messages' logMonoTime is compared with."""
-  controller = getattr(card.CI, "CC", None)
+  controller = getattr(getattr(card, "CI", None), "CC", None)
   owner = getattr(controller, "bosch_longitudinal", None)
   if owner is not None and hasattr(owner, "set_plan_source"):
     owner.set_plan_source(plan_source(card.sm, now_ns))

@@ -89,3 +89,35 @@ def test_the_box_is_clear_of_the_default_widgets():
   for width in (1860, 2160, 2600):
     x, y, w, h = notes_box("large", width)
     assert x >= 668 and x + w <= width - 700
+
+
+def test_the_view_shows_both_from_the_messages():
+  """The wiring in runtime_snapshot: a slowing plan is a negative number, and a message without its fields shows nothing."""
+  from dataclasses import dataclass
+  from types import SimpleNamespace as NS
+
+  from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter
+
+  @dataclass(frozen=True)
+  class State:
+    visual_preview: object = None
+    curve: object = None
+    force_stop: bool = False
+    longitudinal_active: bool = True
+    longitudinal_overridden: bool = False
+    gap_seconds: float | None = None
+    slow_note: str | None = None
+
+  def shown(look, plan, state=State(), radar=NS(leadOne=NS(present=True, dRel=36.0, yRel=0.1))):
+    adapter = NS(_gap_meter=GapMeter(), _slow_note=SlowNote(), _appearance_value=look)
+    for i in range(20):
+      out = RuntimeSnapshotAdapter._with_drive_notes(adapter, state, int((10 + i * 0.05) * 1e9), True,
+                                                     NS(vEgo=30.0, vCruise=110.0, standstill=False), radar, plan, None)
+    return out.gap_seconds, out.slow_note
+
+  both, plan = NS(show_gap_meter=True, show_slowdown_notes=True), NS(aTarget=-1.0, shouldStop=False, longitudinalPlanSource="lead0")
+  assert shown(both, plan) == (1.2, CAR_AHEAD)
+  assert shown(NS(show_gap_meter=False, show_slowdown_notes=True), plan) == (None, CAR_AHEAD)
+  assert shown(NS(show_gap_meter=True, show_slowdown_notes=False), plan) == (1.2, None)
+  assert shown(both, plan, State(longitudinal_overridden=True)) == (1.2, None)
+  assert shown(both, NS(), radar=NS()) == (None, None)

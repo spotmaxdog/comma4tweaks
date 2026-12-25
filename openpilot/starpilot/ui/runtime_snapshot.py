@@ -480,18 +480,19 @@ class RuntimeSnapshotAdapter:
       self._slow_note.clear()
       return onroad
     now_s, look = now_ns / 1e9, self._appearance_value
-    speed = _finite(car.vEgo) if car is not None else None
-    lead = radar.leadOne if radar is not None else None
-    gap = self._gap_meter.update(now_s, (float(lead.dRel), float(lead.yRel)) if lead is not None and lead.present else None, speed)
+    speed = _finite(getattr(car, 'vEgo', None))
+    lead = getattr(radar, 'leadOne', None)
+    gap = self._gap_meter.update(now_s, (float(lead.dRel), float(lead.yRel)) if getattr(lead, 'present', False) else None, speed)
     reason = None
     if plan is not None:
       set_kph = _finite(getattr(car, 'vCruise', None), positive=True) if car is not None else None
       curve = onroad.curve
-      reason = slow_reason(_finite(plan.aTarget), bool(plan.shouldStop), str(plan.longitudinalPlanSource), onroad.force_stop,
+      reason = slow_reason(getattr(plan, 'aTarget', None), bool(getattr(plan, 'shouldStop', False)),
+                           str(getattr(plan, 'longitudinalPlanSource', '')), onroad.force_stop,
                            curve is not None and curve.applied and curve.controlling, speed,
                            set_kph / 3.6 if set_kph is not None and set_kph < 255 else None,
                            _finite(slc.effectiveCap) if slc is not None and slc.hasCeiling else None)
-    active = onroad.longitudinal_active and not onroad.longitudinal_overridden and car is not None and not car.standstill
+    active = onroad.longitudinal_active and not onroad.longitudinal_overridden and car is not None and not getattr(car, 'standstill', False)
     note = self._slow_note.update(now_s, active, reason)
     gap = gap if look.show_gap_meter else None
     note = note if look.show_slowdown_notes else None

@@ -434,7 +434,7 @@ class BoschLongitudinal:
     # Steady throttle behind a lead (bosch_lead_hold.py); follow_lead is the radar lead card hands in, None = none or unknown
     self.lead_hold = LeadHold(2 * DT_CTRL)
     self.follow_lead: FollowLead | None = None
-    self.hill_preview: HillPreview | None = None  # the grade ahead from card, None = unknown; only the low-speed cruise hold reads it
+    self.hill_preview: HillPreview | None = None  # the grade ahead from card, None = unknown; only the clear-road cruise holds read it
     self.hold_release = False        # the gas is still on its way from a held gas to the path that took over
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).

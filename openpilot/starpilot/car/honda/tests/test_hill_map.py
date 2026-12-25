@@ -97,8 +97,8 @@ def test_the_road_ahead_follows_the_models_path(tmp_path):
 
 def test_path_is_carried_on_and_right_is_right():
   x, y = path_points(np.linspace(0, 100, 33), np.zeros(33))
-  assert x[-1] == pytest.approx(300.0) and np.abs(y).max() < 1e-6
-  assert path_points([], [])[0][-1] == 300.0 and path_points([0.0] * 33, [0.0] * 33)[0][-1] == 300.0
+  assert x[-1] == pytest.approx(440.0) and np.abs(y).max() < 1e-6
+  assert path_points([], [])[0][-1] == 440.0 and path_points([0.0] * 33, [0.0] * 33)[0][-1] == 440.0
 
 
 def test_before_a_drop_with_no_far_side_nothing_is_claimed(tmp_path):

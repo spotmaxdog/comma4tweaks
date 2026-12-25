@@ -21,8 +21,8 @@ class Output:
     self.fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     self.clear()
 
-  def write(self, stamp_ns: int, hill):
-    os.pwrite(self.fd, encode(stamp_ns, hill), 0)
+  def write(self, stamp_ns: int, hill, known: int):
+    os.pwrite(self.fd, encode(stamp_ns, hill, known), 0)
 
   def clear(self):
     os.ftruncate(self.fd, 0)
@@ -45,7 +45,7 @@ def step(sm, tracker: HillTracker, output: Output) -> bool:
   grade = tracker.ahead(gps.latitude, gps.longitude, math.radians(gps.bearingDeg), v, list(position.x), list(position.y), POINTS)
   if grade is None:
     return False
-  output.write(stamp, GRAVITY * grade / (1.0 + grade ** 2) ** 0.5)
+  output.write(stamp, GRAVITY * grade / (1.0 + grade ** 2) ** 0.5, tracker.known)
   return True
 
 

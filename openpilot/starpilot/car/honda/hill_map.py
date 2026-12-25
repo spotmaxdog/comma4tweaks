@@ -20,7 +20,8 @@ NO_DATA = 32767
 CACHE_BLOCKS = 32
 
 STEP = 10.0            # m
-BEHIND, AHEAD = 120, 30  # points of STEP: a bridge up to 1.2 km long is recognised once the car is past its far end
+BEHIND, AHEAD = 120, 44  # points of STEP: a bridge up to 1.2 km long is recognised once the car is past its far end
+PAIR_AHEAD = 30        # points ahead in which the far side of a step is looked for; further on it is some other step
 STEEP = 0.09           # of a road; steeper in the map is not the road
 LEVEL = 0.04           # the two ends of a bridge differ by no more than this grade: else the steps have nothing to do with each other
 SMOOTH = 9             # points of the Hann window on the grade, about 50 m
@@ -193,6 +194,7 @@ class HillTracker:
     self.last_t = None
     self.track: list[tuple[float, float, float]] = []  # distance, height, tan(pitch)
     self.reason = "no fix"
+    self.known = 0  # points of the last grade ahead() gave that are the map's own
 
   def fix(self, t: float, lat: float, lon: float, v: float, accuracy: float, pitch: float):
     """One GPS fix: t in s, pitch in rad (uphill positive)."""
@@ -232,7 +234,8 @@ class HillTracker:
     seen = len(heights) if known.all() else int(np.argmin(known))
     if seen - behind < 2 * STEP_CLEAR:
       return None
-    flat = fill(heights[:seen])
+    near = behind + PAIR_AHEAD + 1
+    flat = np.r_[fill(heights[:min(seen, near)]), heights[near:seen]]
     grade = smooth_grade(flat)
     steps = np.nonzero(np.abs(np.diff(flat)) / STEP > STEEP)[0]
     self.reason = "open step here"
@@ -245,5 +248,5 @@ class HillTracker:
     in_front = steps[steps >= behind]
     # past a step, or the edge of the map, the last good grade is kept: no change is claimed there
     good = min(int(in_front[0]) - STEP_CLEAR if len(in_front) else len(grade), seen - STEP_CLEAR) - behind
-    self.reason = ""
+    self.reason, self.known = "", max(good, 1)
     return grade[behind + np.minimum(np.arange(points), max(good - 1, 0))]

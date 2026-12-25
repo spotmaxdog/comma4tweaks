@@ -15,6 +15,7 @@ KEY_HEIGHT, MOVING_KEY_HEIGHT = 92, 70
 TYPING_TOP = 330  # moving
 KEYBOARD_ROWS = 5
 BUTTON = CAR_EXIT_SIZE
+UNSEEN_S = 0.4  # a finger down this soon after a change was aimed at the picture before it
 LEFT_OPEN_S, LEFT_TYPING_S = 20.0, 60.0  # moving, it closes by itself this long after the last touch
 
 
@@ -56,6 +57,7 @@ class ProjectionMenu:
     self.blocked, self.alert_text = False, ''
     self._asked = ''         # the page the shown or awaited settings answer is for
     self._regions: list[tuple[float, float, float, float, tuple]] = []
+    self._past: list[tuple[float, list]] = []  # earlier layouts of the touch areas, with the time each ended
     self._press: tuple[float, float, tuple | None, int] | None = None
     self._dragged = False
     self._rows = self._visible = 0
@@ -76,15 +78,16 @@ class ProjectionMenu:
     self.cancel()
     self.text, self.question = '', None
 
-  def update(self, document, standing: bool, alert) -> None:
-    """Before each frame. alert: the one openpilot shows, or None."""
+  def update(self, document, standing: bool, alert, warning: bool = False) -> None:
+    """Before each frame. alert: the one openpilot shows, or None. warning: the blind-spot camera or a radar alert is on the road view."""
     self.document = document
     self.blocked = alert is not None and (not standing or alert.critical or alert.size == 'full')
     self.alert_text = '' if alert is None else ' '.join(part for part in (alert.text1, alert.text2) if part)
+    closes, self.blocked = self.blocked, self.blocked or warning and not standing
     if not self.open:
       self.standing = standing
       return
-    if self.blocked and (standing or self.tab != 'typing'):
+    if closes and (standing or self.tab != 'typing'):
       self.close_menu()
       return
     if self.blocked:
@@ -143,8 +146,12 @@ class ProjectionMenu:
   def cancel(self) -> None:
     self._press, self._dragged = None, False
 
-  def _hit(self, x: float, y: float) -> tuple | None:
-    for left, top, width, height, action in reversed(self._regions):
+  def _aimed_elsewhere(self, x: float, y: float) -> bool:
+    now = self.places.clock()
+    return any(now - ended < UNSEEN_S and self._hit(x, y, regions) != self._hit(x, y) for ended, regions in self._past)
+
+  def _hit(self, x: float, y: float, regions=None) -> tuple | None:
+    for left, top, width, height, action in reversed(self._regions if regions is None else regions):
       if left <= x < left + width and top <= y < top + height:
         return action
     return None
@@ -161,7 +168,11 @@ class ProjectionMenu:
       claimed = self._press is not None
       self.cancel()
       return claimed
+    self._used = self.places.clock()
     if kind == 'down':
+      if self._aimed_elsewhere(x, y):
+        self._press, self._dragged = (x, y, ('nothing',), self.scroll), False  # it can scroll, not choose
+        return True
       action = self._hit(x, y)
       self._press, self._dragged = ((x, y, action, self.scroll), False) if action is not None else (None, False)
       return self._press is not None
@@ -281,7 +292,13 @@ class ProjectionMenu:
     self._text(text, size, x + 12, y + height / 2, width - 24, bold=True, color=color, align='center')
 
   def draw(self, layout) -> None:
-    self._regions = []
+    before, self._regions = self._regions, []
+    self._draw(layout)
+    if self._regions != before:
+      now = self.places.clock()
+      self._past = [past for past in self._past if now - past[0] < UNSEEN_S] + [(now, before)]
+
+  def _draw(self, layout) -> None:
     if not self.open:
       if not self.blocked:
         self._draw_button(*self.button_bounds(layout))

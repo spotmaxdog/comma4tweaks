@@ -264,6 +264,7 @@ class ProjectionOnroad:
         self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
         self._resources.callback(self.favorites.close)
       self.menu = None
+      self._pip_showing = False
       if getattr(native, 'menu', None) is not None:
         self.menu = native.menu(self.fonts, viewport)
         self._resources.callback(self.menu.close)
@@ -465,6 +466,7 @@ class ProjectionOnroad:
     self._set_pip_showing(result == 'rendered')
 
   def _set_pip_showing(self, showing):
+    self._pip_showing = showing
     alert = getattr(self.onroad, 'alert', None)
     if alert is not None:
       alert.text_only_alert_names = BUBBLE_REDUNDANT_ALERTS if showing else frozenset()
@@ -617,7 +619,9 @@ class ProjectionOnroad:
     document = self.favorites.document if self.favorites is not None else None
     if alert is not None and alert.size == self.native.alert_size.NONE:
       alert = None
-    self.menu.update(document, self.native.standing(self.native.ui_state, time.monotonic_ns()), alert)
+    uniden = getattr(self.onroad, 'uniden', None)
+    warning = self._state is not None and (self._pip_showing or uniden is not None and uniden.visible_until > 0)
+    self.menu.update(document, self.native.standing(self.native.ui_state, time.monotonic_ns()), alert, warning)
     self.menu.draw(self.customization)
 
   def handle_touches(self, events):

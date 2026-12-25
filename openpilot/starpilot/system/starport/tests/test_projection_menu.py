@@ -78,12 +78,12 @@ def screen(tmp_path):
 class Screen:
   def __init__(self, menu, owner, server, session, ui):
     self.menu, self.owner, self.server, self.session, self.ui = menu, owner, server, session, ui
-    self.standing, self.alert = True, None
+    self.standing, self.alert, self.warning = True, None, False
 
   def frame(self):
     self.server.poll(lambda request: projection_settings.answer(self.session, self.ui, request))
     self.menu.fonts.drawn.clear()
-    self.menu.update(self.owner.read_routing(), self.standing, self.alert)
+    self.menu.update(self.owner.read_routing(), self.standing, self.alert, self.warning)
     self.menu.draw(LAYOUT)
     return self.menu.fonts.drawn
 
@@ -99,6 +99,7 @@ class Screen:
     x, y, width, height, _ = next(region for region in self.menu._regions if region[4][:len(wanted)] == wanted)
     if wanted[0] == 'place':
       width = 100
+    self.menu._past.clear()  # as if the driver had looked first
     assert self.menu.touch('down', x + width / 2, y + height / 2)
     self.menu.touch('up', x + width / 2, y + height / 2)
     return self.frame()
@@ -440,3 +441,68 @@ def test_the_rows_on_screen_stay_valid_through_the_next_mapbox_lookup(screen, se
     screen.tap('place')
     screen.wait(lambda: not screen.menu.open or places.message)
   assert places.message == '' and screen.owner.read_routing()['destination']['name'] == 'Coffee House'
+
+
+@pytest.mark.parametrize('viewport', [(1920, 1080), (1860, 1116), (2880, 1080)])
+def test_a_tap_aimed_at_the_picture_before_an_alert_does_nothing(screen, viewport):
+  now = [100.]
+  menu = screen.menu
+  menu.places.clock, menu.width, menu.height = lambda: now[0], *viewport
+  layout = default_layout_for_viewport(viewport)
+  def frame(alert=None):
+    menu.update(screen.owner.read_routing(), False, alert)
+    menu.draw(layout)
+  menu.show()
+  menu._go('typing')
+  frame()
+  now[0] += 1
+  frame()
+  x, y, *_ = next(region for region in menu._regions if region[4] == ('key', 'delete'))
+  frame(OnroadAlert(AlertSize.SMALL, 'Steer Assist Unavailable'))
+  for kind in ('down', 'up'):
+    assert menu.touch(kind, x + 40, y + 30), 'Exit stands under Delete and must not get this'
+  now[0] += 1
+  assert not menu.touch('down', x + 40, y + 30), 'the exit symbol works again once it was seen'
+
+
+def test_a_place_that_took_the_row_under_the_finger_is_not_chosen(screen):
+  screen.tap('open')
+  screen.tap('tab', 'typing')
+  a, b, c = ({'id': name, 'name': name, 'latitude': 36.5, 'longitude': -115.5} for name in 'ABC')
+  screen.menu.places.results = [a, b]
+  screen.frame()
+  screen.menu._past.clear()
+  x, y, *_ = next(region for region in screen.menu._regions if region[4] == ('place', 'A'))
+  screen.menu.places.results = [c, a]
+  screen.frame()
+  screen.menu.touch('down', x + 40, y + 30)
+  screen.menu.touch('up', x + 40, y + 30)
+  assert not screen.menu.places.busy
+  key = next(region for region in screen.menu._regions if region[4] == ('key', 'q'))
+  screen.menu.touch('down', key[0] + 20, key[1] + 20)
+  screen.menu.touch('up', key[0] + 20, key[1] + 20)
+  assert screen.menu.text == 'q', 'keys that did not move keep working'
+
+
+def test_quick_taps_keep_the_moving_keyboard_open(screen):
+  now = [100.]
+  screen.menu.places.clock = lambda: now[0]
+  screen.standing = False
+  screen.tap('open')
+  screen.tap('tab', 'typing')
+  for _ in range(100):
+    now[0] += 1
+    screen.tap('key', 'clear')
+    assert screen.menu.open
+
+
+def test_the_blind_spot_camera_and_radar_alerts_are_not_covered_while_moving(screen):
+  screen.tap('open')
+  screen.tap('tab', 'typing')
+  screen.tap('key', 'q')
+  screen.warning = True
+  assert screen.frame(), 'standing still the menu stays'
+  screen.standing = False
+  assert not screen.frame() and screen.menu.open
+  screen.warning = False
+  assert screen.frame() and screen.menu.text == 'q'

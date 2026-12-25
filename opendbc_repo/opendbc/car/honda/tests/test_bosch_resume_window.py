@@ -42,10 +42,35 @@ class TestWindow:
     step(w, frames(1.5), stopping=False)
     assert w.holding == holds
 
+  @pytest.mark.parametrize('noise', [0., .003, .06])
+  def test_a_launch_called_off_before_the_car_moved_does_not_restart_the_window(self, noise):
+    # route 00000026--c244d75759 seg 3: 0.05-0.2 s launches at rest let the car try again 14, 17 and 21 s after the stop
+    w = StandstillResumeWindow(DT_CTRL)
+    step(w, frames(6.0))
+    step(w, frames(0.2), stopping=False, v=noise)
+    step(w, frames(1.7))
+    assert not w.holding
+    step(w, frames(0.2))
+    assert w.holding
+
+  def test_a_launch_under_way_at_8s_is_not_caught_but_its_end_at_rest_is(self):
+    w = StandstillResumeWindow(DT_CTRL)
+    step(w, frames(7.9))
+    step(w, frames(1.0), stopping=False)
+    assert not w.holding
+    step(w)
+    assert w.holding, 'called off after the window: held'
+    w.reset()
+    step(w, frames(7.9))
+    step(w, frames(1.0), stopping=False)
+    step(w, frames(0.5), stopping=False, v=0.5)
+    step(w, frames(7.9))
+    assert not w.holding, 'it drove: a new stop'
+
   def test_moving_or_disengage_restarts_the_window(self):
     w = StandstillResumeWindow(DT_CTRL)
     step(w, frames(7.0))
-    step(w, v=0.06)  # moved
+    step(w, v=0.4)  # moved
     step(w, frames(7.0))
     assert not w.holding
     step(w, active=False)

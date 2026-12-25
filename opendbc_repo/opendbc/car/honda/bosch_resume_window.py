@@ -2,7 +2,9 @@
 
 After a true standstill under openpilot long control the car may pull away by itself (the plan launching off a departing
 lead or a green light) only within RESUME_WINDOW_S of stopping. The timer counts while longcontrol is in stopping at a
-standstill, and restarts when the car moves, long control leaves stopping (a launch), disengages or the driver resumes.
+standstill, and restarts when the car moves, disengages or the driver resumes. A launch that is called off before the car
+moved does not restart it (2026-12-25; a restart let the car try again 14, 17 and 21 s after a stop, route 00000026 seg 3):
+the time runs on, no launch in progress is caught, and the hold takes over when long control is back in stopping.
 Once it runs out the car holds (longcontrol stopping: STANDSTILL=1, STANDSTILL_RELEASE=0, BRAKE_REQUEST=1, no
 GAS_COMMAND) until the driver resumes with RES (accelCruise / resumeCruise press) or the gas pedal, and openpilot shows
 its existing resumeRequired alert. A driver resume out of a hold is a certain launch, so it also disarms the Accord
@@ -29,6 +31,7 @@ not in the logs. Unit tests and log evidence only; the window itself is not road
 """
 
 RESUME_WINDOW_S = 8.0  # s, owner: automatic resume only this long after a true standstill
+MOVED_V = 0.3          # m/s, the car really left the place where it stopped
 STANDSTILL_V = 0.05    # m/s, true standstill (bosch_creep_approach.DISARM_V); the Honda CS.standstill is vEgo < 1e-5
 
 
@@ -71,13 +74,12 @@ class StandstillResumeWindow:
       self.reset()  # disengaged (brake press, cancel, fault)
     elif self.holding:
       pass  # held until the driver resumes or long control disengages, even if the car creeps under the brake
-    elif stopping and (standstill or v_ego < STANDSTILL_V):
+    elif not standstill and abs(v_ego) > MOVED_V:
+      self.stopped_frames = 0  # a later stop starts a new window
+    elif self.stopped_frames or stopping and (standstill or v_ego < STANDSTILL_V):
       self.stopped_frames += 1
-      self.holding = self.stopped_frames >= self.window_frames
-    else:
-      # moved, or long control left stopping (a launch commanded) before the window closed: a later stop starts a new
-      # window. The launch counts from the command, not from motion: the Bosch-A car takes 0.9-1.7 s from the standstill
+      # Only from stopping: a launch counts from the command, not from motion. The Bosch-A car takes 0.9-1.7 s from the standstill
       # release to moving (bosch_longitudinal BOSCH_A_LAUNCH_GAS_RAMP_S notes), so a lead departing at 7.9 s must not be
       # caught by the hold at 8.0 s while the car is still stationary.
-      self.stopped_frames = 0
+      self.holding = stopping and (standstill or v_ego < STANDSTILL_V) and self.stopped_frames >= self.window_frames
     return False

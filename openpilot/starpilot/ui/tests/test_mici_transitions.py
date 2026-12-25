@@ -7,6 +7,7 @@ import weakref
 
 import pytest
 
+from opendbc.car.structs import car
 from openpilot.selfdrive.ui.mici.layouts import main
 from openpilot.selfdrive.ui.mici.onroad import cameraview
 from openpilot.selfdrive.ui.onroad import cameraview as base_cameraview
@@ -102,7 +103,7 @@ def test_settings_stay_open_in_park(navigation):
   cs = n.ui.sm['carState']
   settings = object()
   n.gui.get_active_widget = lambda: settings
-  cs.gearShifter = 'park'
+  cs.gearShifter = car.CarState.GearShifter.park
   n.ui.started = True
   for frame in range(600):
     n.clock[0] = frame / 20
@@ -112,7 +113,9 @@ def test_settings_stay_open_in_park(navigation):
     if frame % 100 == 99:
       n.view._on_interactive_timeout()
   n.gui.pop_widgets_to.assert_not_called()
-  cs.gearShifter = 'drive'
+  cs.vEgo = 1.
+  n.view._handle_transitions()
+  cs.gearShifter, cs.vEgo = car.CarState.GearShifter.drive, 0.
   n.view._handle_transitions()
   n.gui.pop_widgets_to.assert_not_called()
   cs.standstill, cs.vEgo = False, .6
@@ -122,6 +125,19 @@ def test_settings_stay_open_in_park(navigation):
     cs.vEgo = speed
     n.view._handle_transitions()
   assert n.gui.pop_widgets_to.call_count == 1, 'once, also when it creeps'
+
+
+def test_a_closed_cabin_preview_does_not_close_other_pages(monkeypatch):
+  from openpilot.selfdrive.ui.mici.onroad import cabin_camera_dialog as cabin
+  page = object.__new__(cabin.CabinCameraDialog)
+  page.close = Mock()
+  gui = NS(get_active_widget=Mock(return_value=object()), pop_widget=Mock())
+  monkeypatch.setattr(cabin, 'gui_app', gui)
+  page._close_when_left()
+  gui.pop_widget.assert_not_called()
+  gui.get_active_widget.return_value = page
+  page._close_when_left()
+  gui.pop_widget.assert_called_once_with()
 
 
 def test_onboarding_retains_navigation_ownership(navigation):

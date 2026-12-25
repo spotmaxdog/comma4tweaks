@@ -22,6 +22,7 @@ from openpilot.starpilot.car.brake_lights import detected_vehicle
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance, onroad_appearance
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION, home_description
 from openpilot.starpilot.conditional_mode.curve import CRUISING_SPEED_MPS
+from openpilot.starpilot.drive_state.standstill import looks_stopped
 from openpilot.starpilot.model_geometry import road_curvature
 from openpilot.starpilot.curve_speed.status import CurvatureDisplay, observation as curve_observation
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
@@ -643,7 +644,7 @@ class RuntimeSnapshotAdapter:
       except (AttributeError, TypeError, ValueError):
         pass
       try:
-        timer_standstill = display_car.standstill
+        timer_standstill = looks_stopped(display_car)
         timer_car_fresh = type(timer_standstill) is bool and reverse_source_fresh
       except (AttributeError, TypeError, ValueError):
         pass

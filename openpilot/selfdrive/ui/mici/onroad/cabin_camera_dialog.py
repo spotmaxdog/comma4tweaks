@@ -192,11 +192,16 @@ class PreviewDriverStateRenderer(DriverStateRenderer):
 
 
 class CabinCameraDialog(NavWidget, BaseCabinCameraDialog):
+  def _close_when_left(self):
+    # The callback outlives this page: without the check every earlier preview closed whatever page was open
+    if gui_app.get_active_widget() is self:
+      gui_app.pop_widget()
+
   def __init__(self):
     super().__init__()
     self._alert_renderer = AlertRenderer()
     self.driver_state_renderer = PreviewDriverStateRenderer()
-    device.add_interactive_timeout_callback(gui_app.pop_widget)
+    device.add_interactive_timeout_callback(self._close_when_left)
 
     self._eye_icon = gui_app.texture("icons_mici/onroad/driver_monitoring/eye.png", 36, 25)
     self._phone_icon = gui_app.texture("icons_mici/onroad/driver_monitoring/phone.png", 26, 36)

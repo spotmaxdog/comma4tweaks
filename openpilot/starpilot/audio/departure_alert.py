@@ -4,6 +4,7 @@ import math
 import time
 
 from openpilot.starpilot.drive_state.forward import FORWARD_GEARS
+from openpilot.starpilot.drive_state.standstill import looks_stopped
 from openpilot.starpilot.saved_source import read_saved
 
 KEYS = ('GreenLightAlert', 'LeadDepartingAlert')
@@ -17,7 +18,7 @@ ALERT_TYPES = ('greenLight/warning', 'leadDeparting/warning')
 
 
 def _stopped_in_forward_gear(cs):
-  return cs.standstill and not cs.gasPressed and cs.gearShifter in FORWARD_GEARS
+  return looks_stopped(cs) and not cs.gasPressed and cs.gearShifter in FORWARD_GEARS
 
 
 class DepartureEpisode:

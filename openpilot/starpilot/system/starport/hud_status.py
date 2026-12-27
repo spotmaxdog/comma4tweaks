@@ -22,7 +22,9 @@ LEAD_LOST_S = 0.75     # a lead can drop out for a moment
 SETTLE_S = 0.5         # another text has to last this long to show
 READ_S = 2.0           # and a text stays at least this long
 FOLLOWING_S = 3.0      # farther than this is only a car up the road
-CLOSE_S, NOT_CLOSE_S = 0.9, 1.1
+CLOSE_S, NOT_CLOSE_S = 0.6, 0.7  # under the shortest following time the owner asked for (0.8 s)
+GAP_EVERY_S = 1.0      # the seconds after "Following" change at most this often: the car asks for 1 s between messages
+GAP_STEP = 0.08        # and not back and forth between two tenths
 CLOSE_FROM = 9.0       # m/s; in slow traffic seconds say nothing
 STOP_AHEAD = 1.0       # m/s: the model sees the car this slow at the end of its 10 s path
 AT_ONCE = (OFF, GAS, STEERING_ONLY, PAUSED, STOPPED, STOPPING)
@@ -44,6 +46,8 @@ class DriveStatus:
     self._text: str | None = None
     self._wanted: str | None = None
     self._wanted_s = self._shown_s = 0.0
+    self._gap: float | None = None
+    self._gap_s = -math.inf
 
   def _following(self, now_s: float, lead: float | None, speed: float) -> str:
     if lead is None:
@@ -52,6 +56,16 @@ class DriveStatus:
     gap = lead / max(speed, 0.1)
     self._close = speed > CLOSE_FROM and gap < (NOT_CLOSE_S if self._close else CLOSE_S)
     return CLOSE if self._close else FOLLOWING if gap < FOLLOWING_S else CRUISING
+
+  def _seconds(self, now_s: float, speed: float) -> str:
+    """" 1.2s" behind the car ahead, bumper to radar, no margin taken off."""
+    if self._lead is None or speed < 1.0:
+      self._gap = None
+      return ""
+    gap = min(self._lead / speed, 9.9)
+    if self._gap is None or abs(gap - self._gap) > GAP_STEP and not 0.0 <= now_s - self._gap_s < GAP_EVERY_S:
+      self._gap, self._gap_s = round(gap, 1), now_s
+    return f" {self._gap:.1f}s"
 
   def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
              lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
@@ -81,7 +95,9 @@ class DriveStatus:
       self._text, self._shown_s = text, now_s
     # Without a car ahead, a stop shows how far off the model puts it.
     distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
-    return {'state': 'guiding', 'road': self._text, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
+    seconds = self._seconds(now_s, speed)
+    shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
+    return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 
 class DriveReader:

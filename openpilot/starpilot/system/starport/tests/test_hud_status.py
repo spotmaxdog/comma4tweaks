@@ -21,10 +21,12 @@ def run(status, start_s, seconds, **changes):
 
 @pytest.mark.parametrize('changes,text,distance', [
   ({}, hs.CRUISING, 0.0),
-  ({'lead': 45.0}, hs.FOLLOWING, 45.0),
+  ({'lead': 45.0}, 'Following 1.5s', 45.0),
   ({'lead': 120.0}, hs.CRUISING, 120.0),
-  ({'lead': 24.0}, hs.CLOSE, 24.0),
-  ({'lead': 6.0, 'speed': 4.0}, hs.FOLLOWING, 6.0),
+  ({'lead': 24.0}, 'Following 0.8s', 24.0),
+  ({'lead': 15.0}, 'Close 0.5s', 15.0),
+  ({'lead': 6.0, 'speed': 4.0}, 'Following 1.5s', 6.0),
+  ({'lead': 2.0, 'speed': 0.8}, hs.FOLLOWING, 2.0),
   ({'lead': 45.0, 'a_target': -1.0, 'source': 'lead0'}, hs.SLOW_LEAD, 45.0),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING, 0.0),
   ({'a_target': -1.0, 'source': 'e2e', 'should_stop': True}, hs.STOPPING, 0.0),
@@ -43,7 +45,7 @@ def run(status, start_s, seconds, **changes):
 def test_text_and_distance(changes, text, distance):
   out = run(hs.DriveStatus(), 100.0, 3.0, **changes)
   assert (out['road'], out['distance'], out['state']) == (text, distance, 'guiding')
-  assert len(text) <= 15  # one line on the car's display
+  assert len(out['road']) <= 15  # one line on the car's display
   assert ns.maneuver_event(out['type'], out['modifier']) == (ns.EVENT_STRAIGHT, ns.SIDE_UNSPECIFIED)
 
 
@@ -51,7 +53,7 @@ def test_a_lead_that_blinks_does_not_blink_the_display_and_a_gone_one_goes():
   status = hs.DriveStatus()
   run(status, 100.0, 3.0, lead=45.0)
   out = status.update(103.25, **BASE)
-  assert (out['road'], out['distance']) == (hs.FOLLOWING, 45.0)
+  assert (out['road'], out['distance']) == ('Following 1.5s', 45.0)
   out = run(status, 103.5, 2.0)
   assert (out['road'], out['distance']) == (hs.CRUISING, 0.0)
 
@@ -87,10 +89,10 @@ def test_reader_uses_fresh_messages_only(monkeypatch):
   bus = Bus(now[0])
   read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
   snap = read()
-  assert (snap['road'], snap['display']) == (hs.FOLLOWING, (150000, ns.UNIT_FEET))
+  assert (snap['road'], snap['display']) == ('Following 1.5s', (150000, ns.UNIT_FEET))
   bus.logMonoTime['longitudinalPlan'] = 1  # the plan is gone: nothing about slowing, the rest stays
   bus['longitudinalPlan'].aTarget = -3.0
-  assert read()['road'] == hs.FOLLOWING
+  assert read()['road'] == 'Following 1.5s'
   for name in ('carState', 'carControl', 'selfdriveState', 'radarState'):
     bus.logMonoTime[name] = now[0] - 1_100_000_000
     assert read() is None
@@ -105,7 +107,7 @@ def test_it_reaches_the_car_in_the_turn_messages():
   feed.value = {**snap, 'metric': False, 'display': hs.lead_display(36.6, False)}
   tick(stream, now)
   sent = {kind: parse_fields(body) for _, kind, body in session.sent}
-  assert sent[ns.NAV_TURN] == {1: [b'Following'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
+  assert sent[ns.NAV_TURN] == {1: [b'Following 1.2s'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
   assert (sent[ns.NAV_DISTANCE][3], sent[ns.NAV_DISTANCE][4]) == ([120000], [ns.UNIT_FEET])
 
 
@@ -157,3 +159,14 @@ def test_a_symbol_reaches_the_car_and_driving_never_shows_one(tmp_path, monkeypa
   tick(stream, clock)
   turn = parse_fields(next(body for _, kind, body in session.sent if kind == ns.NAV_TURN))
   assert (turn[2], turn[3]) == ([ns.SIDE_LEFT], [ns.EVENT_MERGE])
+
+
+def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
+  status, seen = hs.DriveStatus(), []
+  run(status, 100.0, 3.0, lead=36.0)
+  for i in range(40):  # 1.17 to 1.23 s
+    seen.append(status.update(103.25 + i * .25, **{**BASE, 'lead': 36.0 + (-1) ** i})['road'])
+  assert set(seen) == {'Following 1.2s'}
+  seen = [status.update(120.0 + i * .25, **{**BASE, 'lead': 36.0 + i})['road'] for i in range(40)]
+  changes = [i for i in range(1, 40) if seen[i] != seen[i - 1]]
+  assert len(changes) >= 5 and min(b - a for a, b in zip(changes, changes[1:])) >= 4

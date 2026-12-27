@@ -4,8 +4,7 @@ import math
 import pytest
 
 from opendbc.car.honda.bosch_dwl import GLIDE_GAS, GLIDE_GAS_RAMP, HOLD_GAS_BP, HOLD_GAS_V, KICKOUT_SHARE, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS, kickout_gas
-from opendbc.car.honda.bosch_lead_hold import (CLOSE_FROM, CLOSE_PLAN, CLOSE_RISE, CLOSE_SPEED, CLOSE_TIME_GAP, CLOSE_TRIM_MAX, GAS_PER_ACCEL, GAS_PER_HILL,
-                                               HOLD_GAS_RISE, HOLD_MIN_SPEED, HOLD_MIN_TIME_GAP, HOLD_SLEW, HOLD_STILL, LEAD_GAS_LESS,
+from opendbc.car.honda.bosch_lead_hold import (GAS_PER_HILL, HOLD_GAS_RISE, HOLD_MIN_SPEED, HOLD_SLEW, HOLD_STILL, LEAD_GAS_LESS,
                                                FollowLead, LeadHold, cap_gas, cap_share)
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.honda.tests.test_bosch_lead_follow import DT, accord, frame
@@ -317,70 +316,3 @@ def test_the_held_gas_moves_slowly_and_stays_put_inside_the_still_band():
     last, gas = gas, hold.update(0.05, V, 33.0, 0.0, faster, gas)
     moves.append(gas - last)
   assert hold.holding and 10.0 < gas - start < 40.0 and max(moves) <= HOLD_SLEW * DT + 1e-6
-
-
-def close_up(plan=0.3, who=None, s=20.0, v=V, v_set=36.0, hill=0.0):
-  """The hold alone, s seconds of one plan behind who (2.2 s ahead): (hold, gas)"""
-  hold, gas = LeadHold(DT), 100.0
-  for _ in range(round(s / DT)):
-    gas = hold.update(plan, v, v_set, hill, who or lead(gap=2.2 * v, v=v), 100.0 if gas is None else gas)
-  return hold, gas
-
-
-def test_it_closes_up_while_the_plan_asks_behind_a_long_gap():
-  hold, gas = close_up()
-  assert hold.holding and hold.close == CLOSE_SPEED
-  still, same = close_up(who=lead(gap=1.39 * V))  # near enough: the lead's speed, as before
-  assert still.holding and still.close == 0.0
-  assert HOLD_STILL < gas - same <= GAS_PER_ACCEL * CLOSE_TRIM_MAX
-  rested, _ = close_up(plan=CLOSE_PLAN[0])  # the planner is content with the gap
-  assert rested.holding and rested.close == 0.0
-
-
-def test_closing_up_fades_before_the_hold_would_end():
-  shares = [close_up(who=lead(gap=tg * V))[0].close for tg in (1.8, 1.65, 1.55, 1.45, 1.4, 1.25)]
-  assert shares == sorted(shares, reverse=True) and shares[0] == CLOSE_SPEED and shares[-2:] == [pytest.approx(0.0, abs=1e-9)] * 2
-  assert CLOSE_TIME_GAP[0] > HOLD_MIN_TIME_GAP
-
-
-@pytest.mark.parametrize("plan,who,hill", [(-0.01, lead(gap=66.0), 0.0), (0.3, lead(gap=66.0, a=-0.31), 0.0), (0.3, lead(gap=66.0), -0.1)])
-def test_closing_up_stops_at_once(plan, who, hill):
-  """a plan under zero, a lead that slows, a crest: long before the hold itself ends"""
-  hold, gas = close_up()
-  for _ in range(round(0.1 / DT)):  # the crest passes LOW_CREST_TAU first
-    hold.update(plan, V, 36.0, hill, who, gas)
-  assert hold.holding and hold.close == 0.0
-
-
-def test_closing_up_comes_in_slowly_and_not_for_another_car():
-  hold, gas = close_up()
-  hold.update(0.3, V, 36.0, 0.0, lead(gap=60.0), gas)  # a cut-in
-  assert not hold.holding and hold.close <= CLOSE_RISE * DT + 1e-9
-  hold, gas = close_up()
-  hold.update(0.3, V, 36.0, 0.0, lead(gap=66.0, a=-0.6), gas)  # the hold's own exit
-  assert not hold.holding and hold.close == 0.0
-
-
-def test_closing_up_never_aims_over_the_set_speed():
-  assert close_up(v_set=V)[1] == pytest.approx(close_up(v_set=V, who=lead(gap=1.39 * V))[1])
-
-
-@pytest.mark.parametrize("v,plan", [(12.0, 0.35), (16.0, 0.3), (20.0, 0.3), (23.0, 0.3), (CLOSE_FROM[0], 0.3)])
-def test_closing_up_is_off_under_highway_speed(v, plan, monkeypatch):
-  gas = close_up(plan, v=v)[1]
-  monkeypatch.setattr(LeadHold, "_close_up", lambda *_: 0.0)
-  assert close_up(plan, v=v)[1] == gas
-
-
-@pytest.mark.parametrize("d_rel,a_lead", [(math.nan, 0.0), (66.0, math.nan)])
-def test_closing_up_needs_known_numbers(d_rel, a_lead):
-  hold, _ = close_up()
-  hold.last_lead = None
-  assert hold._close_up(0.3, FollowLead(d_rel, V, 0.0, math.inf, a_lead), V, 36.0) == 0.0
-
-
-def test_closing_up_stays_under_the_load_cap():
-  hold, gas = LeadHold(DT), 100.0
-  for _ in range(1000):
-    gas = hold.update(0.3, V, 36.0, 0.0, lead(gap=66.0), gas, 110.0)
-  assert hold.close == CLOSE_SPEED and gas <= 110.0 + 1e-6

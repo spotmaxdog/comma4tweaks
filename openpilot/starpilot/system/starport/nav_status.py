@@ -319,9 +319,9 @@ class NavStatus:
       self.shown_turn, self.shown_distance = None, None
       self._send(NAV_STATUS, status_message(STATUS_ACTIVE))
       self.sent_status = STATUS_ACTIVE
-    turn = (snap['road'], snap['type'], snap['modifier'])
+    turn = (snap['road'], snap['type'], snap['modifier'], snap.get('symbol'))
     if turn != self.shown_turn:
-      event, side = maneuver_event(snap['type'], snap['modifier'])
+      event, side = snap.get('symbol') or maneuver_event(snap['type'], snap['modifier'])
       maneuver = modern_maneuver(snap['type'], snap['modifier'])
       image = turn_image(snap['type'], snap['modifier'], *self.image_size) if self.image_size else None
       # Older receivers use the flat messages; newer ones consume 0x8006/0x8007.

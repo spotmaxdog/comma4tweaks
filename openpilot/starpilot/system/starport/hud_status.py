@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import time
 
+from openpilot.starpilot.system.starport.hud_symbols import SymbolTest
 from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
 from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING as SLOWING_AT, SlowNote, slow_reason
 
@@ -89,6 +90,7 @@ class DriveReader:
 
   def __init__(self, sm=None, params=None):
     self.sm, self.params, self.status = sm, params, DriveStatus()
+    self.symbols = SymbolTest()
 
   def __call__(self) -> dict | None:
     if self.sm is None:
@@ -99,10 +101,14 @@ class DriveReader:
     sm.update(0)
     now_ns = time.monotonic_ns()
     fresh = {name: sm.seen[name] and 0 <= now_ns - sm.logMonoTime[name] <= FRESH_S * 1e9 for name in self.SERVICES}
+    car = sm['carState']
+    parked = fresh['carState'] and str(car.gearShifter) == 'park' and abs(car.vEgo) < 0.1
+    if (symbol := self.symbols.update(now_ns / 1e9, parked)) is not None:
+      return symbol
     if not all(fresh[name] for name in ('carState', 'carControl', 'selfdriveState', 'radarState')):
       self.status = DriveStatus()
       return None
-    car, control, lead, plan = sm['carState'], sm['carControl'], sm['radarState'].leadOne, sm['longitudinalPlan']
+    control, lead, plan = sm['carControl'], sm['radarState'].leadOne, sm['longitudinalPlan']
     planned, stop = fresh['longitudinalPlan'], sm['starpilotLongitudinalPlan']
     path, ahead = (sm['modelV2'].velocity.x, sm['modelV2'].position.x) if fresh['modelV2'] else ((), ())
     metric = self.params.get_bool('IsMetric')

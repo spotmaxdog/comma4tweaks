@@ -72,7 +72,7 @@ def test_lead_distance_steps(meters, metric, expected):
 
 class Bus(dict):
   def __init__(self, now_ns):
-    super().__init__(carState=NS(vEgo=30.0, standstill=False, gasPressed=False), carControl=NS(longActive=True, latActive=True),
+    super().__init__(carState=NS(vEgo=30.0, standstill=False, gasPressed=False, gearShifter='drive'), carControl=NS(longActive=True, latActive=True),
                      selfdriveState=NS(enabled=True), radarState=NS(leadOne=NS(present=True, dRel=45.0)),
                      longitudinalPlan=NS(aTarget=0.0, shouldStop=False, longitudinalPlanSource='lead0'),
                      starpilotLongitudinalPlan=NS(forceStopBraking=False, forceStopHolding=False),
@@ -114,3 +114,46 @@ def test_the_car_gets_driving_information_not_the_route(monkeypatch):
   monkeypatch.setattr(ns, 'NavFeed', lambda read=None: made.append(read) or Feed())
   ns.NavStatus.create(Session(), lambda *a, **k: None)
   assert isinstance(made[0], hs.DriveReader)
+
+
+def test_symbols_run_once_in_park_only(tmp_path):
+  from openpilot.starpilot.system.starport import hud_symbols as sy
+  flag = tmp_path / 'flag'
+  test = sy.SymbolTest(str(flag))
+  assert test.update(0.0, True) is None  # off without the file
+  flag.touch()
+  assert test.update(1.0, False) is None
+  assert test.update(2.0, True)['road'] == 'Straight'
+  assert test.update(6.0, True)['road'] == sy.SYMBOLS[1][0]
+  assert test.update(6.5, False) is None  # out of park: over at once
+  shown = [test.update(10.0 + i * .25, True) for i in range(int(len(sy.SYMBOLS) * sy.EACH_S * 4))]
+  assert [name for name, *_ in sy.SYMBOLS] == list(dict.fromkeys(x['road'] for x in shown))
+  assert {x['symbol'] for x in shown} == {(event, side) for _, event, side in sy.SYMBOLS}
+  assert all(len(x['road']) <= 15 for x in shown) and flag.exists()
+  assert test.update(10.0 + len(sy.SYMBOLS) * sy.EACH_S, True) is None
+  assert not flag.exists()
+  flag.touch()
+  assert test.update(500.0, True) is None  # once
+
+
+def test_a_symbol_reaches_the_car_and_driving_never_shows_one(tmp_path, monkeypatch):
+  from openpilot.starpilot.system.starport import hud_symbols as sy
+  flag, now = tmp_path / 'flag', [10_000_000_000]
+  flag.touch()
+  monkeypatch.setattr(hs.time, 'monotonic_ns', lambda: now[0])
+  bus = Bus(now[0])
+  read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
+  read.symbols = sy.SymbolTest(str(flag))
+  assert 'symbol' not in read()
+  bus['carState'].gearShifter = 'park'
+  assert 'symbol' not in read()  # still rolling
+  bus['carState'].vEgo = 0.0
+  snap = read()
+  assert snap['symbol'] == (ns.EVENT_STRAIGHT, ns.SIDE_UNSPECIFIED)
+  session, feed, clock = Session(), Feed(), [100.0]
+  stream = ns.NavStatus.create(session, lambda *a, **k: None, feed=feed, clock=lambda: clock[0])
+  start(stream, session, clock)
+  feed.value = {**snap, 'symbol': (ns.EVENT_MERGE, ns.SIDE_LEFT)}
+  tick(stream, clock)
+  turn = parse_fields(next(body for _, kind, body in session.sent if kind == ns.NAV_TURN))
+  assert (turn[2], turn[3]) == ([ns.SIDE_LEFT], [ns.EVENT_MERGE])

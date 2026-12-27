@@ -567,6 +567,18 @@ def test_a_gps_gap_keeps_the_turn_card():
     assert show('guiding') is not None and show(**ends) is None and show('waitingForLocation') is None
   assert show('guiding') is not None and hold(None, None, now_ns=clock[0], drive_id=DRIVE, speed=0.) is None
   assert show('waitingForLocation') is None
+  assert live.then_distance_m is None
+  then = NavigationHold()
+  nav = message()
+  nav.status, nav.frameMonoTime = 'guiding', clock[0]
+  chained = replace(live, then_distance_m=300.)
+  assert then(nav, chained, now_ns=clock[0], drive_id=DRIVE, speed=20.) == chained
+  nav.status = 'waitingForLocation'
+  later = require_value(then(nav, None, now_ns=clock[0] + 1_000_000_000, drive_id=DRIVE, speed=20.))
+  assert (later.distance_m, later.then_distance_m) == (100., 280.)  # both, so what is between the turns stays
   show('guiding')
-  gap = [show('waitingForLocation') for _ in range(23)]
+  gap = [show('waitingForLocation', speed=1.) for _ in range(23)]
   assert gap[18] is not None and gap[-1] is None
+  show('guiding')
+  gap = [show('waitingForLocation') for _ in range(10)]  # 20 m a second toward a turn 120 m away
+  assert require_value(gap[6]).distance_m == 0. and gap[7] is None and gap[9] is None  # past it the old turn is gone

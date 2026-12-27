@@ -73,6 +73,7 @@ def supported(CP, params) -> bool:
 # ---- the button (selfdrived) ----
 SHORT_PRESS, LONG_PRESS = 1, 6    # wheel_actions.ACTIONS: Cycle personality, Traffic mode
 SAVE_S = 1.0                      # the setting is written in the background: what is read back this soon after may be the old value
+SLOW_SAVE_S = 10.0                # and a value from before the button's own write is not someone else's choice this long
 HOLD_S = 3.0                      # a press held on may send Traffic mode a second time (as the very long press, 2 s later)
 HELD_ON = 'VeryLongDistanceButtonControl'
 
@@ -106,6 +107,7 @@ class TrafficButton:
     self.consumer = WheelConsumer()
     self.pending = deque(maxlen=32)
     self.saved_s = -math.inf
+    self.old: tuple[int, ...] = ()  # the button's own earlier values, until the last one is read back
     self.long_s = -math.inf
 
   def offer(self, event) -> None:
@@ -117,6 +119,7 @@ class TrafficButton:
     self.traffic = traffic
     if personality != self.personality:
       self.saved_s = now_s  # before the personality: saved() runs in selfdrived's settings thread
+      self.old += (self.personality,)
       self.personality = personality
       self.params.put('LongitudinalPersonality', personality)
 
@@ -152,8 +155,17 @@ class TrafficButton:
 
   def saved(self, value: int, now_ns: int) -> bool:
     """The setting as read back. True when someone else changed it: that choice counts, and Traffic ends."""
-    value = int(value)
-    if value == self.personality or now_ns * 1e-9 - self.saved_s < SAVE_S:
+    if self.traffic:
+      safe, readable = read_saved(self.params, 'SafeMode', 8)
+      if not readable or safe not in (None, b'0'):
+        self.traffic = False  # the button can not turn it off any more
+    value, age_s = int(value), now_ns * 1e-9 - self.saved_s
+    if age_s < SAVE_S:
       return False
-    self.personality, self.traffic = value, False
+    if value == self.personality:
+      self.old = ()
+      return False
+    if value in self.old and age_s < SLOW_SAVE_S:
+      return False
+    self.personality, self.traffic, self.old = value, False, ()
     return True

@@ -55,13 +55,13 @@ class TestFarCoast(unittest.TestCase):
 
   def test_the_whole_request_comes_back_on_the_same_frame(self):
     now = {
-      'inside the margin': dict(one=lead(d=45.0, v=V - 0.5)),
       'braking lead': dict(one=lead(a=-0.5)),
       'forecast to slow': dict(model=camera(loss=1.5)),
       'second lead brakes': dict(two=lead(a=-1.0)),
       'stopped lead': dict(one=lead(d=150.0, v=0.0)),
     }
     for_good = {
+      'now only following': dict(one=lead(d=45.0, v=V - 0.5)),
       'something else brakes': dict(allowed=False),
       'no fresh model': dict(model=SimpleNamespace(leadsV3=[])),
     }
@@ -91,6 +91,21 @@ class TestFarCoast(unittest.TestCase):
       ask(coast)
       self.assertEqual([ask(coast, **case) == ASK for _ in range(4)], [False, False, True, True], name)  # 0.1 s later it is believed
       self.assertEqual({ask(coast) for _ in range(100)}, {ASK}, name)
+
+  def test_not_in_normal_following(self):
+    near = planner.FAR_COAST_FAR_S * V
+    for gap, closing, coasts in ((near + 5.0, 6.0, True), (near - 1.0, 6.0, False), (near - 1.0, 1.0, False), (50.0, 1.0, False)):
+      coast = planner.FarCoast(DT)
+      for _ in range(25):
+        coast.update(0.2, (GONE, GONE), camera(), V, FOLLOW['aggressive'], True)
+      for _ in range(10):
+        out = ask(coast, lead(d=gap, v=V - closing), follow_s=FOLLOW['aggressive'])
+      self.assertEqual(out > ASK, coasts, (gap, closing))
+    coast = ready()
+    self.assertGreater(ask(coast), ASK)
+    self.assertGreater(ask(coast, lead(d=near - 5.0, v=V - 4.0)), ASK)  # it began far out and the car is still slower
+    self.assertEqual(ask(coast, lead(d=near - 5.0, v=V - 1.5)), ASK)    # now it is following
+    self.assertEqual({ask(coast, lead(d=near - 5.0, v=V - 4.0)) for _ in range(100)}, {ASK})
 
   def test_only_up_to_20_mph(self):
     for mph, coasts in ((10, True), (20, True), (21, False), (30, False)):

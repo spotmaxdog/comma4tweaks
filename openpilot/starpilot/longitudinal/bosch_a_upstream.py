@@ -234,6 +234,8 @@ def follow_target(personality, v_ego: float) -> float:
 # nor brakes. A coast needs FAR_COAST_CONFIRM good frames in a row. Doubt about the lead counts up by one a frame and fades slowly; at
 # FAR_COAST_DOUBTS the request is back for good. Until then a doubt that is only a speed reading, with FAR_COAST_HOLD_TTC to spare even
 # if it is true, changes nothing (at most 0.1 s); every other doubt passes the whole request on its own frame.
+# Never in normal following: there a lead that eases off gently is braked for at once, as without this (in simulation the coast made 3 more
+# contacts of 24 when such a lead then braked at 5 m/s^2). It starts from FAR_COAST_FAR_S on, and inside that ends with the closing.
 FAR_COAST_V = (27.0, 31.0, 37.0)          # m/s, vEgo
 FAR_COAST_ACCEL = (-0.14, -0.17, -0.20)   # m/s^2, what the car loses with the foot off on a flat road (measured 0.14, 0.17, 0.23); not
                                           # under -0.20, where the controller would brake. On a descent it does brake for this much.
@@ -250,6 +252,8 @@ FAR_COAST_DOUBT_FADE = 0.2                # frames, for each good one
 FAR_COAST_HOLD_TTC = 5.0                  # s
 FAR_COAST_SETTLE_S = 0.5                  # s, a new lead may ask for a brake this long while its readings are being proven
 FAR_COAST_GONE_S = 1.0                    # s without a lead: the next one is new and has to prove itself
+FAR_COAST_FAR_S = 2.5                     # s of dRel / vEgo
+FAR_COAST_NEAR_CLOSING = 2.0              # m/s, a coast that began farther out goes on inside it while a lead is this much slower
 FAR_COAST_GAP_MARGIN = 0.2                # s over the following time
 FAR_COAST_A_LEAD = -0.5                   # m/s^2, the lead's aLeadK at or below this
 FAR_COAST_LEAD_LOSS = 1.5                 # m/s, or this much less speed in the camera's forecast
@@ -274,6 +278,11 @@ class FarCoast:
     self.good = 0
     self.doubts = 0.0
     self.speed_only = False
+
+  def following(self, leads, v_ego: float) -> bool:
+    """Near a car that is not much slower (any more): normal following, not a far, slower car."""
+    near = [lead for lead in leads if lead.present and float(lead.dRel) < FAR_COAST_FAR_S * v_ego]
+    return bool(near) and (not self.armed or max(v_ego - float(lead.vLead) for lead in near) < FAR_COAST_NEAR_CLOSING)
 
   @staticmethod
   def camera_speeds(model, index: int, v_ego: float) -> tuple[float, float]:
@@ -327,6 +336,9 @@ class FarCoast:
         self.armed, self.good, self.doubts, self.cap = False, 0, 0.0, 0.0
       return target
     self.gone_s = 0.0
+    if self.following(leads, float(v_ego)):
+      self.reset()
+      return target
     try:
       need = self.need(leads, model, float(v_ego), follow_s) if allowed else math.inf
     except (AttributeError, IndexError, TypeError, ValueError):  # no fresh model frame, or one without leads

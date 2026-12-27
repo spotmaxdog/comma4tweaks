@@ -4,7 +4,7 @@ navigationd says 'waitingForLocation' the moment it has no usable fix, and then 
 car GPS that happens for a few seconds at a time: drive 00000075--4ad120a8a2 (2026-10-31) lost the step for 3.8 s
 when the car's fixes stopped for ~7 s at 26 mph, and for 0.2 s on one unusable fix at 46 mph. Each time the dash
 dropped its turn card and route, then brought them back. The displays hold the last step instead, with the
-distance counted down at the car's speed, for up to HOLD_NS.
+distance counted down at the car's speed, for up to HOLD_NS or until the car is past the turn.
 
 Display only. navigationd's message is unchanged, so nothing that steers, brakes or picks a speed limit sees a
 held step. Only a gap holds: arrival, End navigation, a new destination and rerouting clear the step as before.
@@ -14,6 +14,7 @@ from __future__ import annotations
 HOLD_NS = 20_000_000_000      # longest gap held; past this the step is dropped as navigationd says
 GAP_STATUSES = frozenset({'waitingForLocation'})  # route still set, no fix: the only status a gap produces
 EMIT_NS = 1_000_000_000       # a held step's distances move once a second, like navigationd's own steps
+PASSED_M = 25.0               # this far past the held turn it is dropped: the driver must not take the next street for it
 MAX_STEP_NS = 1_000_000_000   # a longer pause between calls adds no distance (a stalled reader is not a drive)
 
 
@@ -26,8 +27,8 @@ class GuidanceHold:
   published the step (its distances are as of then); the countdown and the hold run from it. Default now_ns.
   """
 
-  def __init__(self, hold_ns: int = HOLD_NS):
-    self.hold_ns = hold_ns
+  def __init__(self, hold_ns: int = HOLD_NS, passed_m: float = PASSED_M):
+    self.hold_ns, self.passed_m = hold_ns, passed_m
     self.key = None
     self.step: dict | None = None
     self.since = self.last = self.emitted_at = 0
@@ -50,6 +51,10 @@ class GuidanceHold:
     if now_ns > self.last:
       self.travelled += max(0., float(speed)) * min(now_ns - self.last, MAX_STEP_NS) / 1e9
     self.last = max(self.last, now_ns)
+    distance = self.step.get('distance')
+    if isinstance(distance, (int, float)) and self.travelled > distance + self.passed_m:
+      self.clear()
+      return None, False
     if self.shown is None or now_ns - self.emitted_at >= EMIT_NS:
       self.shown, self.emitted_at = self._counted_down(now_ns), now_ns
     return self.shown, True
@@ -57,7 +62,7 @@ class GuidanceHold:
   def _counted_down(self, now_ns: int) -> dict:
     assert self.step is not None  # only reached with a held step
     step = dict(self.step)
-    for name in ('distance', 'remaining'):
+    for name in ('distance', 'then_distance', 'remaining'):
       if isinstance(step.get(name), (int, float)):
         value = max(0., step[name] - self.travelled)
         step[name] = round(value, 1) if isinstance(step[name], float) else round(value)

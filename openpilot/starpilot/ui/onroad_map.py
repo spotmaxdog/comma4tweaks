@@ -1219,7 +1219,7 @@ class MapFeed:
     self._source = ''
     self._route_stamp = None
     self._route_valid_until = 0
-    self._route_hold = GuidanceHold()
+    self._route_hold = GuidanceHold(passed_m=math.inf)  # the line ahead is still the route after the turn
     self._route: tuple[tuple[float, float], ...] = ()
     self._navigation_active = False
     self._destination = ''

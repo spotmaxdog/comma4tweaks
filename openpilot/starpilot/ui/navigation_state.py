@@ -64,12 +64,12 @@ class NavigationHold:
       if message is None or not message.enabled or message.startedMonoTime != drive_id:
         self._hold.clear()
         return display
-      step = None if display is None else {'display': display, 'distance': display.distance_m,
+      step = None if display is None else {'display': display, 'distance': display.distance_m, 'then_distance': display.then_distance_m,
                                            'remaining': display.remaining_distance_m, 'duration': display.remaining_seconds}
       step, held = self._hold(str(message.status), (message.sessionId, message.revision, drive_id), step, now_ns, speed,
                               int(message.frameMonoTime))
-      return replace(step['display'], distance_m=step['distance'], remaining_distance_m=step['remaining'],
-                     remaining_seconds=step['duration']) if held else display
+      return replace(step['display'], distance_m=step['distance'], then_distance_m=step['then_distance'],
+                     remaining_distance_m=step['remaining'], remaining_seconds=step['duration']) if held else display
     except (AttributeError, TypeError, ValueError, OverflowError):
       self._hold.clear()
       return display

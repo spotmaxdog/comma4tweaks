@@ -139,6 +139,28 @@ def test_a_change_in_the_settings_ends_traffic(tmp_path):
   assert car.now_on == (RELAXED, False)
 
 
+def test_safe_mode_ends_traffic(tmp_path):
+  car = Car(tmp_path, AGGRESSIVE)
+  car.press()
+  assert car.now_on == (AGGRESSIVE, True)
+  car.params.put_bool('SafeMode', True, block=True)
+  assert not car.button.saved(AGGRESSIVE, car.now)
+  assert car.now_on == (AGGRESSIVE, False)
+
+
+def test_a_slow_write_is_not_someone_elses_choice(tmp_path):
+  car = Car(tmp_path, RELAXED)
+  for _ in range(3):
+    car.press()
+  assert car.now_on == (AGGRESSIVE, True)
+  for value in (RELAXED, STANDARD):  # what is on disk while the writes wait
+    assert not car.button.saved(value, car.now + int(5e9))
+  assert car.now_on == (AGGRESSIVE, True)
+  assert not car.button.saved(AGGRESSIVE, car.now + int(6e9))
+  assert car.button.saved(RELAXED, car.now + int(7e9))  # after it landed: a real change
+  assert car.now_on == (RELAXED, False)
+
+
 def test_the_signal():
   assert str(messaging.new_message('selfdriveState').selfdriveState.deprecated.alertSound) == 'none'
   for on in (None, False, True):

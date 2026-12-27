@@ -10,10 +10,11 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensation, LeadBrake, LeadReliefFade, OVERSHOOT_GAIN,
                                              OVERSHOOT_TAU_S)
-from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
+from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MIN_SPEED, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
 from opendbc.car.honda.bosch_lead_hold import (HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, LOW_CUT_PLAN, LOW_SPEED, FollowLead, LeadHold,
                                                cap_gas, lead_slows)
+from opendbc.car.honda.bosch_mild_brake import BRAKE, COAST, GAS, RESTORE, MildCoast
 from opendbc.car.honda.hill_preview import HillPreview
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
 from opendbc.car.honda.bosch_resume_window import StandstillResumeWindow
@@ -434,6 +435,9 @@ class BoschLongitudinal:
     # Steady throttle behind a lead (bosch_lead_hold.py); follow_lead is the radar lead card hands in, None = none or unknown
     self.lead_hold = LeadHold(2 * DT_CTRL)
     self.follow_lead: FollowLead | None = None
+    self.road_clear = False          # no lead near and no stop planned (set_road_clear)
+    self.mild = MildCoast(2 * DT_CTRL)  # a light brake request left out for a coast (bosch_mild_brake)
+    self.mild_edge = BoschABrakeEdge(2 * DT_CTRL)  # the stock edge, run on beside a coast
     self.hill_preview: HillPreview | None = None  # the grade ahead from card, None = unknown; only the clear-road cruise holds read it
     self.hold_release = False        # the gas is still on its way from a held gas to the path that took over
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
@@ -525,6 +529,10 @@ class BoschLongitudinal:
   def set_follow_lead(self, lead: FollowLead | None):
     """The radar lead being followed, from card (drive_with_load_caller.follow_lead); None: none, or unknown (no held gas)."""
     self.follow_lead = lead
+
+  def set_road_clear(self, clear: bool):
+    """No lead near and no stop planned, from card (drive_with_load_caller.road_clear). False: a lead, a stop, or unknown."""
+    self.road_clear = bool(clear)
 
   def set_hill_preview(self, preview: HillPreview | None):
     """The grade ahead from card (drive_with_load_caller.hill_preview); None: unknown (nothing changes)."""
@@ -713,6 +721,7 @@ class BoschLongitudinal:
       # the model's own plan behind a radar lead (HOLD_MIN_SPEED): the plan source flips between the two about once a second, so it gets
       # the same coast band, but with the stock brake threshold it has today and no first-touch ramp
       e2e_follow = bool(driving and self.plan_source == "e2e" and self.follow_lead is not None and CS.out.vEgo >= HOLD_MIN_SPEED)
+      mild = self._mild_coast(driving and actuators.longControlState == LongCtrlState.pid, gas_pedal_force, target, CS.out.vEgo, hill_brake)
       if lead_follow or e2e_follow:
         dwl_target, brakes_allowed = self.dwl.update_lead_follow(
           gas_pedal_force, CS.out.vEgo, actuators.longControlState,
@@ -723,6 +732,9 @@ class BoschLongitudinal:
           self.dwl.fast_glide = True
       self.lead_follow_active = bool(lead_follow and self.dwl.lead_active)
       self.dwl_mode = self.dwl.mode
+      if mild == COAST:
+        dwl_target, brakes_allowed, held_gas = 0.0, False, None
+        self.dwl_mode, self.dwl.fast_glide = MODE_GLIDE, True  # the gas goes to the glide's at once, never above the lookup's
       if (lead_follow or e2e_follow) and not brakes_allowed:
         # the source's band above is not braking: the gas may be held. The deeper of the plan and its shaped copy decides. Never
         # on a frame of the open road's hold: that one needs a cruise plan, which has no lead
@@ -855,6 +867,31 @@ class BoschLongitudinal:
       self.dwl.observe_commanded(commanded, CS.out.vEgo, getattr(CS, "engine_rpm", None), self.dwl_active,
                                    road_load=wind_brake_mps2 * self.bosch_wind_factor)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def _mild_coast(self, driving: bool, force: float, target: float, v_ego: float, hill_brake: float) -> str | None:
+    """bosch_mild_brake for this tick, before anything reads the brake edge. Not while Coast Before Braking has its own, deeper brake
+    threshold. A coast that ends gives its request back to the edge, which then holds or releases it by its own rules."""
+    if self.brake_edge is None or self.coast_enabled and self._coast_band_ready():
+      return None
+    edge = self.brake_edge
+    if self.mild.on:
+      wanted = self.mild_edge.update(force, False, driving, accel=self.accel)
+    elif edge.braking:
+      wanted = edge.hold_s >= BOSCH_A_BRAKE_MIN_HOLD_S and self.accel <= 0.0 and force <= BOSCH_BRAKE_FORCE_RELEASE
+    else:
+      wanted = self.accel <= 0.0 and force < BOSCH_A_BRAKE_FORCE_ON
+    was_on = self.mild.on
+    found = self.mild.update(driving, self.road_clear and self.follow_lead is None and v_ego >= MIN_SPEED, self.plan_source,
+                             self.dwl_active, wanted, edge.braking, min(target, self.accel), v_ego, hill_brake)
+    if found == COAST and not was_on:
+      self.mild_edge.reset()
+      self.mild_edge.braking, self.mild_edge.hold_s = True, edge.hold_s
+    elif found in (BRAKE, RESTORE):
+      edge.braking = True
+      edge.hold_s = 0.0 if found == BRAKE else self.mild_edge.hold_s
+    elif found == GAS:
+      self.hold_release = True  # the gas ramps back in as after a held gas
+    return found
 
   def _update_lead_soft_start(self, was_braking: bool, stopping: bool):
     """First touch under a lead plan (bosch_dwl.lead_soft_start): a brake request that turns on ramps ACCEL_COMMAND in from zero

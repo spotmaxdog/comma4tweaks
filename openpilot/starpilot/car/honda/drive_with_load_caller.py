@@ -116,6 +116,19 @@ def follow_lead(sm, now_ns: int | None = None):
     return None
 
 
+def road_clear(sm, now_ns: int | None = None) -> bool:
+  """No lead near, radar or camera, and no stop planned. False when that is not known: the brake is then as without it."""
+  from opendbc.car.honda.bosch_mild_brake import lead_is_clear
+  try:
+    if not (_fresh(sm, SERVICE, now_ns) and _fresh(sm, LEAD_SERVICE, now_ns)) or sm[SERVICE].shouldStop:
+      return False
+    radar_state = sm[LEAD_SERVICE]
+    return all(not lead.present or lead_is_clear(float(lead.dRel), float(lead.vRel), max(float(lead.vLead) - float(lead.vRel), 0.0))
+               for lead in (radar_state.leadOne, radar_state.leadTwo))
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return False
+
+
 _hill_fd: int | None = None
 
 
@@ -141,5 +154,7 @@ def update(card, now_ns: int | None = None) -> None:
     owner.set_lead_brake(lead_brake(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_follow_lead"):
     owner.set_follow_lead(follow_lead(card.sm, now_ns))
+  if owner is not None and hasattr(owner, "set_road_clear"):
+    owner.set_road_clear(road_clear(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_hill_preview"):
     owner.set_hill_preview(hill_preview(now_ns))

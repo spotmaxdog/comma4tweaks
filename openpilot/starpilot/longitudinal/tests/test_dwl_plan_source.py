@@ -120,3 +120,43 @@ def test_update_hands_both_to_the_controller_and_never_gates_card():
   assert got["source"] == "lead0" and got["lead"].ttc == 5.0 and got["follow"].v_lead == 25.0
   for ignored in (card.sm.ignore_alive, card.sm.ignore_valid, card.sm.ignore_average_freq):
     assert sorted(ignored) == ["longitudinalPlan", "radarState"]
+
+
+class _BothSm:
+  def __init__(self, one=None, two=None, should_stop=False, plan_stamp=NOW - 1_000_000, radar_stamp=NOW - 1_000_000):
+    self.data = {caller.SERVICE: SimpleNamespace(longitudinalPlanSource="e2e", hasLead=False, shouldStop=should_stop),
+                 caller.LEAD_SERVICE: SimpleNamespace(leadOne=one or far(present=False), leadTwo=two or far(present=False))}
+    self.logMonoTime = {caller.SERVICE: plan_stamp, caller.LEAD_SERVICE: radar_stamp}
+    self.valid, self.recv_frame = dict.fromkeys(self.data, True), dict.fromkeys(self.data, 5)
+    self.ignore_alive, self.ignore_valid, self.ignore_average_freq = [], [], []
+
+  def __getitem__(self, key):
+    return self.data[key]
+
+
+def far(d=120.0, v_rel=0.0, v_ego=16.0, **kw):
+  one = lead(d=d, v_rel=v_rel, **kw)
+  one.vLead = v_ego + v_rel
+  return one
+
+
+def test_road_clear():
+  assert caller.road_clear(_BothSm(), NOW)
+  assert caller.road_clear(_BothSm(far(radar=False), far()), NOW)
+
+
+@pytest.mark.parametrize("sm", [
+  _BothSm(far(d=60.0)), _BothSm(far(), far(d=60.0, radar=False)), _BothSm(far(v_rel=-11.0)), _BothSm(should_stop=True),
+  _BothSm(far(d=float("nan"))), _BothSm(far(d=70.0, v_ego=30.0)), _BothSm(far(d=140.0, v_rel=-6.0, v_ego=30.0)), _BothSm(far(v_ego=float("nan"))),
+  _BothSm(plan_stamp=NOW - 400_000_000), _BothSm(radar_stamp=NOW - 400_000_000),
+])
+def test_road_not_clear_or_unknown(sm):
+  assert not caller.road_clear(sm, NOW)
+
+
+@pytest.mark.parametrize("sm,clear", [(_BothSm(), True), (_BothSm(far(d=60.0)), False)])
+def test_update_hands_the_clear_road_to_the_controller(sm, clear):
+  got = []
+  card = SimpleNamespace(CI=SimpleNamespace(CC=SimpleNamespace(bosch_longitudinal=SimpleNamespace(set_road_clear=got.append))), sm=sm)
+  caller.update(card, NOW)
+  assert got == [clear]

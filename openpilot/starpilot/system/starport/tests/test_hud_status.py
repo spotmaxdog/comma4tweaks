@@ -1,0 +1,116 @@
+"""The head-up display says what openpilot is doing and how far the car ahead is."""
+from types import SimpleNamespace as NS
+
+import pytest
+
+from openpilot.starpilot.system.starport import hud_status as hs
+from openpilot.starpilot.system.starport import nav_status as ns
+from openpilot.starpilot.system.starport.tests.test_nav_status import Feed, Session, start, tick
+from openpilot.starpilot.system.starport.wire import parse_fields
+
+BASE = dict(speed=30.0, standstill=False, lead=None, enabled=True, long_active=True, lat_active=True, a_target=0.0,
+            should_stop=False, source='cruise', force_stop=False)
+
+
+def run(status, start_s, seconds, **changes):
+  out = None
+  for i in range(int(seconds / .25) + 1):
+    out = status.update(start_s + i * .25, **{**BASE, **changes})
+  return out
+
+
+@pytest.mark.parametrize('changes,text,distance', [
+  ({}, hs.CRUISING, 0.0),
+  ({'lead': 45.0}, hs.FOLLOWING, 45.0),
+  ({'lead': 120.0}, hs.CRUISING, 120.0),
+  ({'lead': 24.0}, hs.CLOSE, 24.0),
+  ({'lead': 6.0, 'speed': 4.0}, hs.FOLLOWING, 6.0),
+  ({'lead': 45.0, 'a_target': -1.0, 'source': 'lead0'}, hs.SLOW_LEAD, 45.0),
+  ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING, 0.0),
+  ({'a_target': -1.0, 'source': 'e2e', 'should_stop': True}, hs.STOPPING, 0.0),
+  ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2}, hs.STOPPING, 0.0),
+  ({'a_target': -1.0, 'source': 'e2e', 'model_end': 8.0}, hs.SLOWING, 0.0),
+  ({'a_target': 0.0, 'source': 'e2e', 'model_end': 0.2}, hs.CRUISING, 0.0),
+  ({'a_target': -1.0, 'force_stop': True}, hs.STOPPING, 0.0),
+  ({'standstill': True, 'speed': 0.0, 'should_stop': True, 'lead': 5.0}, hs.STOPPED, 5.0),
+  ({'enabled': False, 'long_active': False, 'lat_active': False, 'lead': 45.0}, hs.OFF, 45.0),
+  ({'long_active': False}, hs.STEERING_ONLY, 0.0),
+  ({'long_active': False, 'gas': True}, hs.GAS, 0.0),
+  ({'long_active': False, 'lat_active': False}, hs.PAUSED, 0.0),
+  ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2, 'model_stop': 70.0}, hs.STOPPING, 70.0),
+  ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2, 'model_stop': 70.0, 'lead': 45.0}, hs.STOPPING, 45.0),
+])
+def test_text_and_distance(changes, text, distance):
+  out = run(hs.DriveStatus(), 100.0, 3.0, **changes)
+  assert (out['road'], out['distance'], out['state']) == (text, distance, 'guiding')
+  assert len(text) <= 15  # one line on the car's display
+  assert ns.maneuver_event(out['type'], out['modifier']) == (ns.EVENT_STRAIGHT, ns.SIDE_UNSPECIFIED)
+
+
+def test_a_lead_that_blinks_does_not_blink_the_display_and_a_gone_one_goes():
+  status = hs.DriveStatus()
+  run(status, 100.0, 3.0, lead=45.0)
+  out = status.update(103.25, **BASE)
+  assert (out['road'], out['distance']) == (hs.FOLLOWING, 45.0)
+  out = run(status, 103.5, 2.0)
+  assert (out['road'], out['distance']) == (hs.CRUISING, 0.0)
+
+
+def test_openpilot_letting_go_shows_at_once():
+  status = hs.DriveStatus()
+  run(status, 100.0, 3.0, lead=45.0)
+  assert status.update(103.25, **{**BASE, 'enabled': False, 'long_active': False, 'lat_active': False})['road'] == hs.OFF
+
+
+@pytest.mark.parametrize('meters,metric,expected', [
+  (36.6, False, (120000, ns.UNIT_FEET)), (45.1, False, (150000, ns.UNIT_FEET)), (43.0, True, (45000, ns.UNIT_METERS)),
+  (None, False, (0, ns.UNIT_FEET)), (1.4, False, (10000, ns.UNIT_FEET)), (1.4, True, (5000, ns.UNIT_METERS)),
+])
+def test_lead_distance_steps(meters, metric, expected):
+  assert hs.lead_display(meters, metric) == expected
+
+
+class Bus(dict):
+  def __init__(self, now_ns):
+    super().__init__(carState=NS(vEgo=30.0, standstill=False, gasPressed=False), carControl=NS(longActive=True, latActive=True),
+                     selfdriveState=NS(enabled=True), radarState=NS(leadOne=NS(present=True, dRel=45.0)),
+                     longitudinalPlan=NS(aTarget=0.0, shouldStop=False, longitudinalPlanSource='lead0'),
+                     starpilotLongitudinalPlan=NS(forceStopBraking=False, forceStopHolding=False),
+                     modelV2=NS(velocity=NS(x=[30.0, 30.0]), position=NS(x=[0.0, 300.0])))
+    self.seen, self.logMonoTime = dict.fromkeys(self, True), dict.fromkeys(self, now_ns)
+  def update(self, _): pass
+
+
+def test_reader_uses_fresh_messages_only(monkeypatch):
+  now = [10_000_000_000]
+  monkeypatch.setattr(hs.time, 'monotonic_ns', lambda: now[0])
+  bus = Bus(now[0])
+  read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
+  snap = read()
+  assert (snap['road'], snap['display']) == (hs.FOLLOWING, (150000, ns.UNIT_FEET))
+  bus.logMonoTime['longitudinalPlan'] = 1  # the plan is gone: nothing about slowing, the rest stays
+  bus['longitudinalPlan'].aTarget = -3.0
+  assert read()['road'] == hs.FOLLOWING
+  for name in ('carState', 'carControl', 'selfdriveState', 'radarState'):
+    bus.logMonoTime[name] = now[0] - 1_100_000_000
+    assert read() is None
+    bus.logMonoTime[name] = now[0]
+
+
+def test_it_reaches_the_car_in_the_turn_messages():
+  session, feed, now = Session(), Feed(), [100.0]
+  stream = ns.NavStatus.create(session, lambda *a, **k: None, feed=feed, clock=lambda: now[0])
+  start(stream, session, now)
+  snap = run(hs.DriveStatus(), 100.0, 1.0, lead=36.6)
+  feed.value = {**snap, 'metric': False, 'display': hs.lead_display(36.6, False)}
+  tick(stream, now)
+  sent = {kind: parse_fields(body) for _, kind, body in session.sent}
+  assert sent[ns.NAV_TURN] == {1: [b'Following'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
+  assert (sent[ns.NAV_DISTANCE][3], sent[ns.NAV_DISTANCE][4]) == ([120000], [ns.UNIT_FEET])
+
+
+def test_the_car_gets_driving_information_not_the_route(monkeypatch):
+  made = []
+  monkeypatch.setattr(ns, 'NavFeed', lambda read=None: made.append(read) or Feed())
+  ns.NavStatus.create(Session(), lambda *a, **k: None)
+  assert isinstance(made[0], hs.DriveReader)

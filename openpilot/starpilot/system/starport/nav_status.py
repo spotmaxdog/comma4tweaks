@@ -1,7 +1,8 @@
-"""Mapbox turn-by-turn for the car's own displays (instrument cluster, HUD), as a phone sends it.
+"""Turn-by-turn messages for the car's own displays (instrument cluster, HUD), as a phone sends them.
 
-Only head units that advertise the navigation status service receive it, and only while a route is
-guiding. The route is polled on its own thread; the session loop just compares and sends.
+Only head units that advertise the navigation status service receive them. They carry what openpilot is doing
+(hud_status.py), not the route: the owner wants driving information there and has the route on the map. NavFeed() on its own
+still reads the Mapbox route. The feed is polled on its own thread; the session loop just compares and sends.
 
 Wire facts: mrmees/open-android-auto ``oaa/navigation`` and ``oaa/control/ChannelDescriptorData`` (reference only).
 """
@@ -129,8 +130,8 @@ def turn_message(road: str, event: int, side: int, image: bytes | None = None) -
   return (field(1, road[:128]) + field(2, side) + field(3, event) + (field(4, image) if image else b''))
 
 
-def distance_message(meters: float, seconds: float, metric: bool) -> bytes:
-  value, unit = display_distance(meters, metric)
+def distance_message(meters: float, seconds: float, metric: bool, display: tuple[int, int] | None = None) -> bytes:
+  value, unit = display or display_distance(meters, metric)
   return field(1, max(0, round(meters))) + field(2, max(0, round(seconds))) + field(3, value) + field(4, unit)
 
 
@@ -167,8 +168,8 @@ def notification_message(road: str, maneuver: int) -> bytes:
   return field(1, field(1, field(1, maneuver)) + field(2, field(1, road[:128])))
 
 
-def current_position_message(meters: float, seconds: float, metric: bool) -> bytes:
-  value, unit = display_distance(meters, metric)
+def current_position_message(meters: float, seconds: float, metric: bool, display: tuple[int, int] | None = None) -> bytes:
+  value, unit = display or display_distance(meters, metric)
   text = f'{value / 1000:.1f}' if unit in (UNIT_KILOMETERS_P1, UNIT_MILES_P1) else str(value // 1000)
   distance = field(1, max(0, round(meters))) + field(2, text) + field(3, unit)
   # NavigationNextTurnDistanceEvent.step_distance.{distance, time_to_step_seconds}
@@ -263,7 +264,10 @@ class NavStatus:
     channel = navigation_channel(session.channels)
     if channel is None:
       return None
-    return cls(session, channel, feed if feed is not None else NavFeed(), log, **kwargs)
+    if feed is None:
+      from openpilot.starpilot.system.starport.hud_status import DriveReader
+      feed = NavFeed(DriveReader())
+    return cls(session, channel, feed, log, **kwargs)
 
   def _set(self, state: str) -> None:
     if state != self.state:
@@ -327,12 +331,13 @@ class NavStatus:
       self.log('nav_guidance_sent', maneuver=maneuver, event_code=event, side=side, legacy=True, modern=True, image=image is not None)
       self.shown_turn, self.shown_distance = turn, None
     metric = bool(snap.get('metric'))
-    shown = display_distance(snap['distance'], metric)
+    display = snap.get('display')
+    shown = display or display_distance(snap['distance'], metric)
     if shown != self.shown_distance and (self.shown_distance is None or now >= self.next_distance):
       pace = snap['remaining'] / snap['duration'] if snap.get('duration', 0) > 0 and snap.get('remaining', 0) > 0 else FALLBACK_SPEED
       seconds = snap['distance'] / max(pace, 1.0)
-      self._send(NAV_DISTANCE, distance_message(snap['distance'], seconds, metric))
-      self._send(NAV_CURRENT_POSITION, current_position_message(snap['distance'], seconds, metric))
+      self._send(NAV_DISTANCE, distance_message(snap['distance'], seconds, metric, display))
+      self._send(NAV_CURRENT_POSITION, current_position_message(snap['distance'], seconds, metric, display))
       self.shown_distance, self.next_distance = shown, now + self.interval
 
   def handle(self, channel: int, kind: int, fields: dict) -> bool:

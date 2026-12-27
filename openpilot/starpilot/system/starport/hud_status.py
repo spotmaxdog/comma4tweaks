@@ -1,0 +1,117 @@
+"""What openpilot is doing, on the car's own head-up display: how far the car ahead is, and one short line of text.
+
+The only channel the head unit gives us for it is turn-by-turn (nav_status.py), so the distance to the car ahead goes where
+the distance to the turn would, the text where the street would, and the arrow stays straight. Display only.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
+from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING as SLOWING_AT, SlowNote, slow_reason
+
+# The 2018 Accord showed one line of 15 characters ("Take exit 11 to").
+OFF, GAS, STEERING_ONLY, PAUSED = "Openpilot off", "Gas override", "Steering only", "Paused"
+STOPPED, STOPPING = "Stopped", "Stopping"
+SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow: car ahead", "Slowing", "Close", "Following", "Cruising"
+
+FRESH_S = 1.0          # older than this: nothing is sent, rather than something old
+LEAD_LOST_S = 0.75     # a lead can drop out for a moment
+SETTLE_S = 0.5         # another text has to last this long to show
+READ_S = 2.0           # and a text stays at least this long
+FOLLOWING_S = 3.0      # farther than this is only a car up the road
+CLOSE_S, NOT_CLOSE_S = 0.9, 1.1
+CLOSE_FROM = 9.0       # m/s; in slow traffic seconds say nothing
+STOP_AHEAD = 1.0       # m/s: the model sees the car this slow at the end of its 10 s path
+AT_ONCE = (OFF, GAS, STEERING_ONLY, PAUSED, STOPPED, STOPPING)
+
+
+def lead_display(meters: float | None, metric: bool) -> tuple[int, int]:
+  """(value x 1000, unit) in steps of 10 ft or 5 m; 0 only when there is nothing to show a distance to."""
+  size, unit = (meters or 0.0, UNIT_METERS) if metric else ((meters or 0.0) * 3.28084, UNIT_FEET)
+  step = 5 if metric else 10
+  return (max(1, round(size / step)) * step * 1000 if size > 0.0 else 0), unit
+
+
+class DriveStatus:
+  def __init__(self):
+    self._note = SlowNote()
+    self._lead: float | None = None
+    self._lead_s = -math.inf
+    self._close = False
+    self._text: str | None = None
+    self._wanted: str | None = None
+    self._wanted_s = self._shown_s = 0.0
+
+  def _following(self, now_s: float, lead: float | None, speed: float) -> str:
+    if lead is None:
+      self._close = False
+      return CRUISING
+    gap = lead / max(speed, 0.1)
+    self._close = speed > CLOSE_FROM and gap < (NOT_CLOSE_S if self._close else CLOSE_S)
+    return CLOSE if self._close else FOLLOWING if gap < FOLLOWING_S else CRUISING
+
+  def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
+             lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
+             model_stop: float | None = None, gas: bool = False) -> dict:
+    if lead is not None and math.isfinite(lead) and lead > 0.0:
+      self._lead, self._lead_s = lead, now_s
+    elif not 0.0 <= now_s - self._lead_s <= LEAD_LOST_S:
+      self._lead = None
+    long_active = enabled and long_active
+    # The plan's own stop request only comes at walking speed; slowing on the model's path to a stop is stopping too.
+    should_stop = should_stop or source == 'e2e' and model_end is not None and model_end < STOP_AHEAD and a_target is not None and a_target < SLOWING_AT
+    reason = slow_reason(a_target, should_stop, source, force_stop, False, speed, None, None)
+    note = self._note.update(now_s, long_active and not standstill, reason)
+    following = self._following(now_s, self._lead, speed)
+    if not long_active:
+      text = GAS if enabled and gas else STEERING_ONLY if lat_active else PAUSED if enabled else OFF
+    elif standstill:
+      text = STOPPED
+    elif note is not None:
+      text = {CAR_AHEAD: SLOW_LEAD, STOP: STOPPING}.get(note, SLOWING)
+    else:
+      text = following
+    if text != self._wanted:
+      self._wanted, self._wanted_s = text, now_s
+    settled = not 0.0 <= now_s - self._wanted_s < SETTLE_S and not 0.0 <= now_s - self._shown_s < READ_S
+    if text != self._text and (self._text is None or text in AT_ONCE or settled):
+      self._text, self._shown_s = text, now_s
+    # Without a car ahead, a stop shows how far off the model puts it.
+    distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
+    return {'state': 'guiding', 'road': self._text, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
+
+
+class DriveReader:
+  """DriveStatus from openpilot's messages; called on the NavFeed thread, off the Android Auto loop."""
+  SERVICES = ('carState', 'carControl', 'selfdriveState', 'radarState', 'longitudinalPlan', 'starpilotLongitudinalPlan', 'modelV2')
+
+  def __init__(self, sm=None, params=None):
+    self.sm, self.params, self.status = sm, params, DriveStatus()
+
+  def __call__(self) -> dict | None:
+    if self.sm is None:
+      from openpilot.cereal import messaging
+      from openpilot.common.params import Params
+      self.sm, self.params = messaging.SubMaster(list(self.SERVICES)), Params()
+    sm = self.sm
+    sm.update(0)
+    now_ns = time.monotonic_ns()
+    fresh = {name: sm.seen[name] and 0 <= now_ns - sm.logMonoTime[name] <= FRESH_S * 1e9 for name in self.SERVICES}
+    if not all(fresh[name] for name in ('carState', 'carControl', 'selfdriveState', 'radarState')):
+      self.status = DriveStatus()
+      return None
+    car, control, lead, plan = sm['carState'], sm['carControl'], sm['radarState'].leadOne, sm['longitudinalPlan']
+    planned, stop = fresh['longitudinalPlan'], sm['starpilotLongitudinalPlan']
+    path, ahead = (sm['modelV2'].velocity.x, sm['modelV2'].position.x) if fresh['modelV2'] else ((), ())
+    metric = self.params.get_bool('IsMetric')
+    snap = self.status.update(now_ns / 1e9, speed=float(car.vEgo), standstill=bool(car.standstill),
+                              lead=float(lead.dRel) if lead.present else None, enabled=bool(sm['selfdriveState'].enabled),
+                              long_active=bool(control.longActive), lat_active=bool(control.latActive),
+                              a_target=float(plan.aTarget) if planned else None, should_stop=bool(planned and plan.shouldStop),
+                              source=str(plan.longitudinalPlanSource),
+                              force_stop=bool(fresh['starpilotLongitudinalPlan'] and (stop.forceStopBraking or stop.forceStopHolding)),
+                              model_end=float(path[-1]) if len(path) else None,
+                              model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed))
+    return {**snap, 'metric': metric, 'display': lead_display(snap['distance'], metric)}

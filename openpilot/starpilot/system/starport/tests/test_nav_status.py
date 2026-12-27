@@ -137,7 +137,7 @@ def test_route_guidance_then_updates_then_end(nav):
   status, turn, notification, distance, position = session.sent
   assert (status[1], parse_fields(status[2])) == (ns.NAV_STATUS, {1: [ns.STATUS_ACTIVE]})
   assert turn[1] == ns.NAV_TURN
-  assert parse_fields(turn[2]) == {1: [b'Main Street'], 2: [7], 3: [ns.SIDE_LEFT]}
+  assert parse_fields(turn[2]) == {1: [b'Main Street'], 2: [ns.SIDE_LEFT], 3: [ns.EVENT_TURN]}
   assert distance[1] == ns.NAV_DISTANCE
   assert parse_fields(distance[2]) == {1: [400], 2: [40], 3: [200], 4: [ns.UNIT_MILES_P1]}
   session.sent.clear()
@@ -302,8 +302,9 @@ def test_modern_maneuver_wire_values(kind, modifier, wire_value):
 
 
 def test_navigation_wire_schema_golden_bytes():
-  # Independent literals from the proto field numbers: left turn = Maneuver.TYPE_TURN_NORMAL_LEFT (7).
-  assert ns.turn_message('Main', 7, 1) == bytes.fromhex('0a044d61696e10071801')
+  # Independent literals from the proto field numbers: turn_side 2 = LEFT (1), event 3 = TURN (4).
+  assert ns.turn_message('Main', ns.EVENT_TURN, ns.SIDE_LEFT) == bytes.fromhex('0a044d61696e10011804')
+  # The newer message has its own codes: left turn = Maneuver.TYPE_TURN_NORMAL_LEFT (7).
   assert ns.notification_message('Main', 7) == bytes.fromhex('0a0c0a02080712060a044d61696e')
   assert ns.current_position_message(400, 40, False) == bytes.fromhex('0a0e0a0a0890031203302e3218051028')
   # Zero-distance display is valid; it must not disappear at the actual turn.
@@ -331,3 +332,49 @@ def test_honda_descriptor_uses_next_turn_image_without_dimensions():
   session = Session(navigation=options)
   stream = ns.NavStatus.create(session, lambda *a, **k: None, feed=Feed())
   assert stream.image_size is None  # no invented size; semantic guidance is still sent
+
+
+class NavBus:
+  """starpilotNavigation and carState as the feed's SubMaster sees them."""
+  def __init__(self):
+    from types import SimpleNamespace
+    self.valid, self.logMonoTime = {'starpilotNavigation': True, 'carState': True}, {'starpilotNavigation': 0}
+    self.car, self.nav = SimpleNamespace(vEgo=20.0), None
+
+  def update(self, _): pass
+  def __getitem__(self, name): return self.car if name == 'carState' else self.nav
+
+
+def test_a_gps_gap_keeps_the_guidance_and_a_real_end_does_not(monkeypatch):
+  from types import SimpleNamespace
+  from openpilot.common import params
+  from openpilot.starpilot.navigation import guidance_hold, wire
+  feed = ns.NavFeed(read=lambda: None)
+  feed.close()
+  bus, now = NavBus(), [1_000_000_000_000]
+  feed._sm, feed._hold = bus, guidance_hold.GuidanceHold()
+  monkeypatch.setattr(wire, 'navigation_state', lambda state: state)
+  monkeypatch.setattr(params, 'Params', lambda: SimpleNamespace(get_bool=lambda _: False))
+  monkeypatch.setattr(ns.time, 'monotonic_ns', lambda: now[0])
+
+  def read(status, seconds=1.0, revision=1):
+    now[0] += int(seconds * 1e9)
+    bus.logMonoTime['starpilotNavigation'] = now[0]
+    bus.nav = SimpleNamespace(status=status, sessionId=5, revision=revision, instruction=SimpleNamespace(
+      text='Main Street', maneuverType='turn', maneuverModifier='left', distanceMeters=400.0, remainingDistanceMeters=8000.0,
+      remainingDurationSeconds=800.0))
+    return feed._read_cereal()
+
+  assert read('waitingForLocation') is None  # nothing to hold yet
+  assert read('guiding')['distance'] == 400.0
+  held = [read('waitingForLocation') for _ in range(5)]
+  assert all(x['state'] == 'guiding' and x['road'] == 'Main Street' for x in held)
+  assert held[-1]['distance'] == pytest.approx(300.0, abs=1)
+  assert read('guiding')['distance'] == 400.0
+  assert read('noDestination') is None
+  read('guiding')
+  assert read('waitingForLocation', revision=2) is None  # another route
+  read('guiding')
+  assert read('routing') == {'state': 'routing', 'metric': False}
+  read('guiding')
+  assert [read('waitingForLocation') is None for _ in range(22)][-1]  # a long gap ends it

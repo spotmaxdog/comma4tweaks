@@ -30,7 +30,7 @@ NAV_CURRENT_POSITION = 0x8007
 NAVIGATION_SERVICE = 8  # ChannelDescriptor.navigation_channel
 TYPE_ENUM, TYPE_IMAGE = 1, 2
 STATUS_ACTIVE, STATUS_INACTIVE, STATUS_REROUTING = 1, 2, 3
-SIDE_LEFT, SIDE_RIGHT, SIDE_UNSPECIFIED = 1, 2, 0
+SIDE_LEFT, SIDE_RIGHT, SIDE_UNSPECIFIED = 1, 2, 3
 (EVENT_DEPART, EVENT_NAME_CHANGE, EVENT_SLIGHT_TURN, EVENT_TURN, EVENT_SHARP_TURN, EVENT_U_TURN, EVENT_ON_RAMP,
  EVENT_OFF_RAMP, EVENT_FORK, EVENT_MERGE, EVENT_ROUNDABOUT_ENTER, EVENT_ROUNDABOUT_EXIT,
  EVENT_ROUNDABOUT_ENTER_AND_EXIT, EVENT_STRAIGHT) = range(1, 15)
@@ -124,7 +124,9 @@ def status_message(status: int) -> bytes:
 
 
 def turn_message(road: str, event: int, side: int, image: bytes | None = None) -> bytes:
-  return (field(1, road[:128]) + field(2, event) + field(3, side) + (field(4, image) if image else b''))
+  # NavigationNextTurnEvent (opencardev/aasdk aap_protobuf): road 1, turn_side 2, event 3 (its own NextTurnEnum, not
+  # Maneuver.TYPE_*), image 4. The 2018 Accord showed "Guidance unavailable" on 2 and 3 swapped with Maneuver.TYPE_* codes.
+  return (field(1, road[:128]) + field(2, side) + field(3, event) + (field(4, image) if image else b''))
 
 
 def distance_message(meters: float, seconds: float, metric: bool) -> bytes:
@@ -181,6 +183,7 @@ class NavFeed:
     self._stop = threading.Event()
     self._value: dict | None = None
     self._sm = None
+    self._hold = None
     self._thread = threading.Thread(target=self._run, name='aa-nav-status', daemon=True)
     self._thread.start()
 
@@ -188,22 +191,30 @@ class NavFeed:
     from openpilot.starpilot.navigation.wire import navigation_state
     if self._sm is None:
       from openpilot.cereal import messaging
-      self._sm = messaging.SubMaster(['starpilotNavigation'])
+      from openpilot.starpilot.navigation.guidance_hold import GuidanceHold
+      self._sm = messaging.SubMaster(['starpilotNavigation', 'carState'])
+      self._hold = GuidanceHold()
     self._sm.update(0)
+    now_ns = time.monotonic_ns()
     stamp = self._sm.logMonoTime['starpilotNavigation']
-    if not self._sm.valid['starpilotNavigation'] or not 0 < stamp <= time.monotonic_ns() <= stamp + int(STALE_AFTER * 1e9):
+    state = navigation_state(self._sm['starpilotNavigation']) if self._sm.valid['starpilotNavigation'] else None
+    if state is None or not 0 < stamp <= now_ns <= stamp + int(STALE_AFTER * 1e9):
+      self._hold.clear()
       return None
-    state = navigation_state(self._sm['starpilotNavigation'])
-    if state is None or state.status not in ('guiding', 'routing'):
-      return None
-    from openpilot.common.params import Params
-    snapshot = {'state': state.status, 'metric': Params().get_bool('IsMetric')}
+    step = None
     if state.status == 'guiding':
       instruction = state.instruction
-      snapshot.update(road=instruction.text, type=instruction.maneuverType, modifier=instruction.maneuverModifier,
-                      distance=float(instruction.distanceMeters), remaining=float(instruction.remainingDistanceMeters),
-                      duration=float(instruction.remainingDurationSeconds))
-    return snapshot
+      step = {'road': instruction.text, 'type': instruction.maneuverType, 'modifier': instruction.maneuverModifier,
+              'distance': float(instruction.distanceMeters), 'remaining': float(instruction.remainingDistanceMeters),
+              'duration': float(instruction.remainingDurationSeconds)}
+    # A GPS gap keeps the last step, as on the comma's other screens (guidance_hold): ending guidance for a few seconds
+    # hands the display back to the car, which then says "Guidance unavailable".
+    speed = float(self._sm['carState'].vEgo) if self._sm.valid['carState'] else 0.0
+    step, _ = self._hold(str(state.status), (state.sessionId, state.revision), step, now_ns, speed, stamp)
+    if step is None and state.status != 'routing':
+      return None
+    from openpilot.common.params import Params
+    return {'state': 'guiding' if step is not None else 'routing', 'metric': Params().get_bool('IsMetric'), **(step or {})}
 
   def _run(self) -> None:
     while not self._stop.is_set():
@@ -306,14 +317,14 @@ class NavStatus:
       self.sent_status = STATUS_ACTIVE
     turn = (snap['road'], snap['type'], snap['modifier'])
     if turn != self.shown_turn:
-      _, side = maneuver_event(snap['type'], snap['modifier'])
-      event = modern_maneuver(snap['type'], snap['modifier'])
+      event, side = maneuver_event(snap['type'], snap['modifier'])
+      maneuver = modern_maneuver(snap['type'], snap['modifier'])
       image = turn_image(snap['type'], snap['modifier'], *self.image_size) if self.image_size else None
       # Older receivers use the flat messages; newer ones consume 0x8006/0x8007.
       # Discovery does not expose a reliable PDK version, so publish both formats.
       self._send(NAV_TURN, turn_message(snap['road'], event, side, image))
-      self._send(NAV_NOTIFICATION, notification_message(snap['road'], event))
-      self.log('nav_guidance_sent', maneuver=event, legacy=True, modern=True, image=image is not None)
+      self._send(NAV_NOTIFICATION, notification_message(snap['road'], maneuver))
+      self.log('nav_guidance_sent', maneuver=maneuver, event_code=event, side=side, legacy=True, modern=True, image=image is not None)
       self.shown_turn, self.shown_distance = turn, None
     metric = bool(snap.get('metric'))
     shown = display_distance(snap['distance'], metric)

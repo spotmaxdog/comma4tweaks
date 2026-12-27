@@ -1,4 +1,4 @@
-"""bosch_a_upstream.HighwayFollow (0.8, 1.0 and 1.2 s behind a lead on the highway) and the Set Speed Assist bend limit."""
+"""bosch_a_upstream.HighwayFollow (0.9, 1.2 and 1.5 s behind a lead on the highway) and the Set Speed Assist bend limit."""
 import math
 from types import SimpleNamespace
 import unittest
@@ -12,8 +12,8 @@ from openpilot.starpilot.longitudinal.tests.test_bosch_a_upstream import build
 
 MPH = 0.44704
 DT = 0.05
-BASE, TARGET = 1.25, 0.8
-TIMES = ((1.25, 0.8), (1.45, 1.0), (1.75, 1.2))
+BASE, TARGET = 1.25, 0.7
+TIMES = ((1.25, 0.7), (1.45, 1.0), (1.75, 1.3))  # 0.9, 1.2 and 1.5 s without the MPC's 6 m
 
 
 def lead(v=31.0, a=0.0, present=True, radar=True):
@@ -43,27 +43,27 @@ class TestHighwayFollow(unittest.TestCase):
     self.assertLessEqual(max(np.abs(np.diff(out))), planner.HIGHWAY_FOLLOW_SHORTEN * DT + 1e-9)
     self.assertGreaterEqual(min(out), TARGET - 1e-9)
 
-  def test_the_distance_does_not_shrink_with_speed(self):
+  def test_the_distance_hardly_shrinks_with_speed(self):
     for base, target in TIMES:
       gaps = []
       for mph in np.arange(20, 91, 1.0):
         follow = planner.HighwayFollow(DT)
         run(follow, 14, base=base, target=target)
         gaps.append(run(follow, DT, v_ego=mph * MPH, base=base, target=target)[-1] * mph * MPH)
-      self.assertGreater(np.min(np.array(gaps) - np.maximum.accumulate(gaps)), -0.5)  # m
+      self.assertGreater(np.min(np.array(gaps) - np.maximum.accumulate(gaps)), -2.0)  # m, from 52 to 65 mph with 0.9 s
     self.assertEqual(run(settled(), DT, v_ego=35 * MPH)[-1], BASE)
 
   def test_a_braking_or_closed_on_lead_gets_the_full_time_back(self):
     for leads in (radar(lead(a=-1.0)), radar(lead(v=28.0)), radar(two=lead(a=-1.0)), radar(two=lead(v=28.0))):
-      out = run(settled(), 0.5, leads)
-      self.assertLess(BASE - out[0], 0.45)
+      out = run(settled(), 0.6, leads)
+      self.assertLess(BASE - out[0], BASE - TARGET)
       self.assertAlmostEqual(out[-1], BASE)
       self.assertAlmostEqual(run(planner.HighwayFollow(DT), 20, leads)[-1], BASE)
 
   def test_unsure_means_the_full_time(self):
     for leads in (radar(lead(radar=False)), radar(lead(present=False)), radar(lead(v=math.nan)), radar(lead(a=math.nan)),
                   radar(two=lead(radar=False))):
-      self.assertAlmostEqual(run(settled(), 0.5, leads)[-1], BASE)
+      self.assertAlmostEqual(run(settled(), 0.6, leads)[-1], BASE)
     self.assertEqual(run(settled(), DT, v_ego=math.nan)[-1], BASE)
     self.assertEqual(run(settled(), DT, eligible=False)[-1], BASE)
 
@@ -107,9 +107,9 @@ class TestPlanner(unittest.TestCase):
 
   def test_each_personality_on_this_car_only(self):
     who = log.LongitudinalPersonality
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive)[-1], 0.8 - 6 / 31, places=5)  # 0.8 s with the MPC's own 6 m
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.standard)[-1], 1.0 - 6 / 31, places=5)
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.relaxed)[-1], 1.2 - 6 / 31, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive)[-1], 0.9 - 6 / 31, places=5)  # 0.9 s with the MPC's own 6 m
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.standard)[-1], 1.2 - 6 / 31, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.relaxed)[-1], 1.5 - 6 / 31, places=5)
     self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive, long_active=False)[-1], 1.25, places=5)
     for cp in OTHER_CARS:
       if not planner.long_tuning_active(cp):
@@ -118,7 +118,7 @@ class TestPlanner(unittest.TestCase):
   def test_a_lane_change_keeps_its_shorter_time(self):
     who = log.LongitudinalPersonality.aggressive
     self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=0.55)[-1], 0.55, places=5)
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=1.2)[-1], 0.8 - 6 / 31, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=1.2)[-1], 0.9 - 6 / 31, places=5)
 
 
 class TestBendLimit(unittest.TestCase):

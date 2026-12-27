@@ -162,7 +162,8 @@ SET_SPEED_BEND_LAT = [1.5, 2.0]  # m/s^2: the whole lift at the first, none at t
 HIGHWAY_FOLLOW_S = {log.LongitudinalPersonality.aggressive: 0.8, log.LongitudinalPersonality.standard: 1.0,
                     log.LongitudinalPersonality.relaxed: 1.2}
 HIGHWAY_FOLLOW_V = (35.0 * CV.MPH_TO_MS, 65.0 * CV.MPH_TO_MS)  # the personality's own time below, all of HIGHWAY_FOLLOW_S above
-HIGHWAY_FOLLOW_A_LEAD = (-0.6, -0.3)   # m/s^2, a lead's aLeadK: at or below the first it brakes, until above the second
+# (-0.6, -0.3) until 2026-12-27: aLeadK dips to -0.9 for a moment behind a car at constant speed, which reset the time 3 times a minute.
+HIGHWAY_FOLLOW_A_LEAD = (-1.0, -0.5)   # m/s^2, a lead's aLeadK: at or below the first it brakes, until above the second
 HIGHWAY_FOLLOW_CLOSING = (2.0, 1.0)    # m/s, at or above the first it is closed on, until below the second
 HIGHWAY_FOLLOW_CLEAR_S = 2.0           # s without either before the time shortens
 HIGHWAY_FOLLOW_SHORTEN = 0.05          # s per s

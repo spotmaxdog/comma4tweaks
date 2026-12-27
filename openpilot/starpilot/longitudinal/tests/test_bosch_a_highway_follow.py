@@ -67,6 +67,10 @@ class TestHighwayFollow(unittest.TestCase):
     self.assertEqual(run(settled(), DT, v_ego=math.nan)[-1], BASE)
     self.assertEqual(run(settled(), DT, eligible=False)[-1], BASE)
 
+  def test_radar_noise_behind_a_steady_car_keeps_the_time(self):
+    self.assertAlmostEqual(min(run(settled(), 1.0, radar(lead(a=-0.9)))), TARGET)
+    self.assertAlmostEqual(max(run(settled(), 1.0, radar(lead(a=-0.9)))), TARGET)
+
   def test_flicker_never_shortens(self):
     follow = planner.HighwayFollow(DT)
     for i in range(1200):

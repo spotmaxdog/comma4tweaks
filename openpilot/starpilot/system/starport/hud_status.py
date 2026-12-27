@@ -19,6 +19,7 @@ OFF, GAS, STEERING_ONLY, PAUSED = "Openpilot off", "Gas override", "Steering onl
 STOPPED, STOPPING = "Stopped", "Stopping"
 SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow: car ahead", "Slowing", "Close", "Car", "Cruising"  # Car 1.2s 42mpg*
 LOCKED = "*"  # the engine drives the wheels directly; plain until a gear sign is seen to work on the car (hud_symbols.py)
+UNLOCKED = "\u00a0"  # holds the sign's place so the mpg does not move; an ordinary space at the end may be trimmed off
 
 FRESH_S = 1.0          # older than this: nothing is sent, rather than something old
 LEAD_LOST_S = 0.75     # a lead can drop out for a moment
@@ -80,7 +81,7 @@ class DriveStatus:
       self._lock_s = now_s
     elif now_s - self._lock_s >= LOCK_SETTLE_S:
       self._locked, self._lock_s = locked, None
-    return LOCKED if self._locked else ''
+    return LOCKED if self._locked else UNLOCKED
 
   def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
              lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
@@ -114,7 +115,7 @@ class DriveStatus:
     shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
     lock = self._lock(now_s, locked)
     if self._text in (FOLLOWING, CRUISING):
-      shown += f' {economy}{lock}' if economy or lock else ''
+      shown += f' {economy}{lock}' if economy or self._locked else ''
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 

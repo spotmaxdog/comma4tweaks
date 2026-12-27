@@ -176,7 +176,7 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
 
 
 @pytest.mark.parametrize('changes,text', [
-  ({'lead': 36.0}, 'Car 1.2s 42mpg'), ({}, 'Cruising 42mpg'), ({'lead': 15.0}, 'Close 0.5s'),
+  ({'lead': 36.0}, 'Car 1.2s 42mpg\u00a0'), ({}, 'Cruising 42mpg\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, hs.OFF),
 ])
 def test_economy_goes_after_the_car_ahead_and_fits(changes, text):
@@ -237,7 +237,7 @@ def test_the_locked_gear_is_the_last_character():
   one = {**BASE, 'lead': 36.0, 'economy': '42mpg'}
   assert status.update(103.25, **one)['road'].endswith('*')  # one odd sample changes nothing
   assert status.update(103.5, **one, locked=True)['road'].endswith('*')
-  assert run(status, 103.75, 0.5, lead=36.0, economy='42mpg')['road'] == 'Car 1.2s 42mpg'
+  assert run(status, 103.75, 0.5, lead=36.0, economy='42mpg')['road'] == 'Car 1.2s 42mpg\u00a0'  # same length, so the mpg stays put
 
 
 @pytest.mark.parametrize('rpm,speed,locked', [(2384.0, 30.0, True), (0.0, 30.0, False), (3300.0, 30.0, False), (1500.0, 30.0, False),

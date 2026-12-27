@@ -46,7 +46,7 @@ def run(status, start_s, seconds, **changes):
 def test_text_and_distance(changes, text, distance):
   out = run(hs.DriveStatus(), 100.0, 3.0, **changes)
   assert (out['road'], out['distance'], out['state']) == (text, distance, 'guiding')
-  assert len(out['road']) <= 15  # one line on the car's display
+  assert len(out['road']) <= hs.WIDTH  # one line on the car's display
   assert ns.maneuver_event(out['type'], out['modifier']) == (ns.EVENT_STRAIGHT, ns.SIDE_UNSPECIFIED)
 
 
@@ -131,7 +131,8 @@ def test_symbols_run_once_in_park_only(tmp_path):
   assert test.update(6.0, True)['road'] == sy.SYMBOLS[1][0]
   assert test.update(6.5, False) is None  # out of park: over at once
   shown = [test.update(10.0 + i * .25, True) for i in range(int(len(sy.SYMBOLS) * sy.EACH_S * 4))]
-  assert [name for name, *_ in sy.SYMBOLS] == list(dict.fromkeys(x['road'] for x in shown))
+  roads = [x['road'] for x in shown]
+  assert [name for name, *_ in sy.SYMBOLS] == [road for i, road in enumerate(roads) if not i or road != roads[i - 1]]
   assert {x['symbol'] for x in shown} == {(event, side) for _, event, side in sy.SYMBOLS}
   assert all(len(x['road']) <= 15 for x in shown) and flag.exists()
   assert test.update(10.0 + len(sy.SYMBOLS) * sy.EACH_S, True) is None
@@ -176,12 +177,12 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
 
 
 @pytest.mark.parametrize('changes,text', [
-  ({'lead': 36.0}, 'Car 1.2s 42mpg\u00a0'), ({}, 'Cruising 42mpg\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
+  ({'lead': 36.0}, '1.2s 42mpg\u00a0'), ({}, '42mpg\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, hs.OFF),
 ])
 def test_economy_goes_after_the_car_ahead_and_fits(changes, text):
   out = run(hs.DriveStatus(), 100.0, 3.0, economy='42mpg', **changes)['road']
-  assert out == text and len(out) <= 15
+  assert out == text and len(out) <= hs.WIDTH
 
 
 def drive(economy, start_s, seconds, per_s, speed=30.0, raw=0):
@@ -230,14 +231,14 @@ def test_a_failing_can_socket_leaves_the_rest_of_the_line(monkeypatch):
 def test_the_locked_gear_is_the_last_character():
   status = hs.DriveStatus()
   out = run(status, 100.0, 3.0, lead=36.0, economy='42mpg', locked=True)['road']
-  assert out == 'Car 1.2s 42mpg*' and len(out) == 15
-  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42mpg', locked=True)['road'] == 'Cruising 42mpg*'
+  assert out == '1.2s 42mpg*'
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42mpg', locked=True)['road'] == '42mpg*'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True)['road'] == 'Cruising *'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True, a_target=-1.0, source='e2e')['road'] == hs.SLOWING
   one = {**BASE, 'lead': 36.0, 'economy': '42mpg'}
   assert status.update(103.25, **one)['road'].endswith('*')  # one odd sample changes nothing
   assert status.update(103.5, **one, locked=True)['road'].endswith('*')
-  assert run(status, 103.75, 0.5, lead=36.0, economy='42mpg')['road'] == 'Car 1.2s 42mpg\u00a0'  # same length, so the mpg stays put
+  assert run(status, 103.75, 0.5, lead=36.0, economy='42mpg')['road'] == '1.2s 42mpg\u00a0'  # same length, so the mpg stays put
 
 
 @pytest.mark.parametrize('rpm,speed,locked', [(2384.0, 30.0, True), (0.0, 30.0, False), (3300.0, 30.0, False), (1500.0, 30.0, False),
@@ -245,3 +246,11 @@ def test_the_locked_gear_is_the_last_character():
 def test_direct_drive_from_engine_and_road_speed(rpm, speed, locked):
   assert hs.direct_drive(NS(vEgo=speed, deprecated=NS(engineRpm=rpm))) is locked
   assert hs.direct_drive(NS(vEgo=speed)) is False
+
+
+def test_every_text_fits_the_windshield_display():
+  texts = [hs.OFF, hs.GAS, hs.STEERING_ONLY, hs.PAUSED, hs.STOPPED, hs.STOPPING, hs.SLOW_LEAD, hs.SLOWING, hs.CRUISING, hs.CLOSE + ' 0.5s']
+  texts += [run(hs.DriveStatus(), 100.0, 3.0, locked=True, economy=economy, **lead)['road']
+            for economy in ('', 'EV', '99mpg') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
+  assert all(0 < len(text) <= hs.WIDTH for text in texts), texts
+  assert all(text.endswith('*') for text in texts[10:])

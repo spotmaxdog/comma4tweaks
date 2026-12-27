@@ -14,10 +14,11 @@ from openpilot.starpilot.system.starport.hud_symbols import SymbolTest
 from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
 from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING as SLOWING_AT, SlowNote, slow_reason
 
-# The 2018 Accord showed one line of 15 characters ("Take exit 11 to").
+# The 2018 Accord's windshield display cut "Car 1.3s 27mpg*" to "Car 1.3s 27mp" (2026-12-27); its instrument panel shows two more.
+WIDTH = 13
 OFF, GAS, STEERING_ONLY, PAUSED = "Openpilot off", "Gas override", "Steering only", "Paused"
 STOPPED, STOPPING = "Stopped", "Stopping"
-SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow: car ahead", "Slowing", "Close", "Car", "Cruising"  # Car 1.2s 42mpg*
+SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "Close", "Car", "Cruising"
 LOCKED = "*"  # the engine drives the wheels directly; plain until a gear sign is seen to work on the car (hud_symbols.py)
 UNLOCKED = "\u00a0"  # holds the sign's place so the mpg does not move; an ordinary space at the end may be trimmed off
 
@@ -112,10 +113,12 @@ class DriveStatus:
     # Without a car ahead, a stop shows how far off the model puts it.
     distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
     seconds = self._seconds(now_s, speed)
-    shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
     lock = self._lock(now_s, locked)
-    if self._text in (FOLLOWING, CRUISING):
-      shown += f' {economy}{lock}' if economy or self._locked else ''
+    shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
+    if self._text in (FOLLOWING, CRUISING) and (economy or self._locked):
+      # "1.2s 42mpg*" behind a car, "42mpg*" on a clear road: the word only where no number says the same
+      head = seconds.strip() if self._text == FOLLOWING and seconds else '' if economy and self._text == CRUISING else self._text
+      shown = f'{head} {economy}{lock}'.lstrip(' ')
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 

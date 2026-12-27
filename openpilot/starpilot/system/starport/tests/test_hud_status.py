@@ -5,6 +5,7 @@ import pytest
 
 from openpilot.starpilot.system.starport import hud_status as hs
 from openpilot.starpilot.system.starport import nav_status as ns
+from openpilot.starpilot.system.starport import fuel
 from openpilot.starpilot.system.starport.tests.test_nav_status import Feed, Session, start, tick
 from openpilot.starpilot.system.starport.wire import parse_fields
 
@@ -21,11 +22,11 @@ def run(status, start_s, seconds, **changes):
 
 @pytest.mark.parametrize('changes,text,distance', [
   ({}, hs.CRUISING, 0.0),
-  ({'lead': 45.0}, 'Following 1.5s', 45.0),
+  ({'lead': 45.0}, 'Car 1.5s', 45.0),
   ({'lead': 120.0}, hs.CRUISING, 120.0),
-  ({'lead': 24.0}, 'Following 0.8s', 24.0),
+  ({'lead': 24.0}, 'Car 0.8s', 24.0),
   ({'lead': 15.0}, 'Close 0.5s', 15.0),
-  ({'lead': 6.0, 'speed': 4.0}, 'Following 1.5s', 6.0),
+  ({'lead': 6.0, 'speed': 4.0}, 'Car 1.5s', 6.0),
   ({'lead': 2.0, 'speed': 0.8}, hs.FOLLOWING, 2.0),
   ({'lead': 45.0, 'a_target': -1.0, 'source': 'lead0'}, hs.SLOW_LEAD, 45.0),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING, 0.0),
@@ -53,7 +54,7 @@ def test_a_lead_that_blinks_does_not_blink_the_display_and_a_gone_one_goes():
   status = hs.DriveStatus()
   run(status, 100.0, 3.0, lead=45.0)
   out = status.update(103.25, **BASE)
-  assert (out['road'], out['distance']) == ('Following 1.5s', 45.0)
+  assert (out['road'], out['distance']) == ('Car 1.5s', 45.0)
   out = run(status, 103.5, 2.0)
   assert (out['road'], out['distance']) == (hs.CRUISING, 0.0)
 
@@ -74,7 +75,7 @@ def test_lead_distance_steps(meters, metric, expected):
 
 class Bus(dict):
   def __init__(self, now_ns):
-    super().__init__(carState=NS(vEgo=30.0, standstill=False, gasPressed=False, gearShifter='drive'), carControl=NS(longActive=True, latActive=True),
+    super().__init__(carState=NS(vEgo=30.0, vEgoCluster=29.3, standstill=False, gasPressed=False, gearShifter='drive'), carControl=NS(longActive=True, latActive=True),
                      selfdriveState=NS(enabled=True), radarState=NS(leadOne=NS(present=True, dRel=45.0)),
                      longitudinalPlan=NS(aTarget=0.0, shouldStop=False, longitudinalPlanSource='lead0'),
                      starpilotLongitudinalPlan=NS(forceStopBraking=False, forceStopHolding=False),
@@ -88,11 +89,12 @@ def test_reader_uses_fresh_messages_only(monkeypatch):
   monkeypatch.setattr(hs.time, 'monotonic_ns', lambda: now[0])
   bus = Bus(now[0])
   read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
+  read.fuel = lambda _: None
   snap = read()
-  assert (snap['road'], snap['display']) == ('Following 1.5s', (150000, ns.UNIT_FEET))
+  assert (snap['road'], snap['display']) == ('Car 1.5s', (150000, ns.UNIT_FEET))
   bus.logMonoTime['longitudinalPlan'] = 1  # the plan is gone: nothing about slowing, the rest stays
   bus['longitudinalPlan'].aTarget = -3.0
-  assert read()['road'] == 'Following 1.5s'
+  assert read()['road'] == 'Car 1.5s'
   for name in ('carState', 'carControl', 'selfdriveState', 'radarState'):
     bus.logMonoTime[name] = now[0] - 1_100_000_000
     assert read() is None
@@ -107,7 +109,7 @@ def test_it_reaches_the_car_in_the_turn_messages():
   feed.value = {**snap, 'metric': False, 'display': hs.lead_display(36.6, False)}
   tick(stream, now)
   sent = {kind: parse_fields(body) for _, kind, body in session.sent}
-  assert sent[ns.NAV_TURN] == {1: [b'Following 1.2s'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
+  assert sent[ns.NAV_TURN] == {1: [b'Car 1.2s'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
   assert (sent[ns.NAV_DISTANCE][3], sent[ns.NAV_DISTANCE][4]) == ([120000], [ns.UNIT_FEET])
 
 
@@ -145,6 +147,7 @@ def test_a_symbol_reaches_the_car_and_driving_never_shows_one(tmp_path, monkeypa
   monkeypatch.setattr(hs.time, 'monotonic_ns', lambda: now[0])
   bus = Bus(now[0])
   read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
+  read.fuel = lambda _: None
   read.symbols = sy.SymbolTest(str(flag))
   assert 'symbol' not in read()
   bus['carState'].gearShifter = 'park'
@@ -166,7 +169,59 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
   run(status, 100.0, 3.0, lead=36.0)
   for i in range(40):  # 1.17 to 1.23 s
     seen.append(status.update(103.25 + i * .25, **{**BASE, 'lead': 36.0 + (-1) ** i})['road'])
-  assert set(seen) == {'Following 1.2s'}
+  assert set(seen) == {'Car 1.2s'}
   seen = [status.update(120.0 + i * .25, **{**BASE, 'lead': 36.0 + i})['road'] for i in range(40)]
   changes = [i for i in range(1, 40) if seen[i] != seen[i - 1]]
   assert len(changes) >= 5 and min(b - a for a, b in zip(changes, changes[1:])) >= 4
+
+
+@pytest.mark.parametrize('changes,text', [
+  ({'lead': 36.0}, 'Car 1.2s 42 mpg'), ({}, 'Cruising 42 mpg'), ({'lead': 15.0}, 'Close 0.5s'),
+  ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, hs.OFF),
+])
+def test_economy_goes_after_the_car_ahead_and_fits(changes, text):
+  out = run(hs.DriveStatus(), 100.0, 3.0, economy='42 mpg', **changes)['road']
+  assert out == text and len(out) <= 15
+
+
+def drive(economy, start_s, seconds, per_s, speed=30.0, raw=0):
+  for i in range(int(seconds) + 1):
+    economy.add(start_s + i, (raw + round(i * per_s)) % 65536, speed)
+  return economy.text(start_s + int(seconds), speed)
+
+
+def test_economy_from_the_fuel_counter():
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 0) == 'EV'
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17) in ('41 mpg', '42 mpg')  # 30 m/s, 1.7 mL/s
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17, raw=65500) in ('41 mpg', '42 mpg')  # the counter goes over
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 1) == '99 mpg'
+  assert drive(fuel.FuelEconomy(), 100.0, 3, 17) == ''  # too little yet
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17, speed=1.0) == ''
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17, speed=float('nan')) == ''
+
+
+def test_economy_starts_anew_after_a_gap_or_a_jump():
+  economy = fuel.FuelEconomy()
+  drive(economy, 100.0, 8, 17)
+  assert economy.text(111.0, 30.0) == ''
+  economy.add(120.0, 500, 30.0)
+  assert economy.text(120.0, 30.0) == ''
+  drive(economy, 121.0, 8, 17, raw=517)
+  economy.add(130.0, 30000, 30.0)
+  assert economy.text(130.0, 30.0) == ''
+
+
+def test_the_counter_is_looked_for_once_a_second():
+  asked = []
+  frames = [NS(address=804, src=129, dat=bytes(8)), NS(address=804, src=1, dat=bytes.fromhex('8a35212600004033'))]
+  reader = fuel.FuelReader(lambda: asked.append(1) or [NS(logMonoTime=5_000_000_000, can=frames), NS(logMonoTime=5_010_000_000, can=[])])
+  assert reader(100.0) == (5.0, 0x2126)
+  assert [reader(100.0 + i * .25) for i in range(1, 4)] == [None] * 3 and len(asked) == 1
+  assert reader(101.0) is not None
+
+
+def test_a_failing_can_socket_leaves_the_rest_of_the_line(monkeypatch):
+  monkeypatch.setattr(hs.time, 'monotonic_ns', lambda: 10_000_000_000)
+  read = hs.DriveReader(Bus(10_000_000_000), NS(get_bool=lambda _: False))
+  read.fuel = lambda _: 1 / 0
+  assert read()['road'] == 'Car 1.5s'

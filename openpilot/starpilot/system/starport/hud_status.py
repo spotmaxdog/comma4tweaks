@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import time
 
+from openpilot.starpilot.system.starport.fuel import FuelEconomy, FuelReader
 from openpilot.starpilot.system.starport.hud_symbols import SymbolTest
 from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
 from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING as SLOWING_AT, SlowNote, slow_reason
@@ -15,7 +16,7 @@ from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING a
 # The 2018 Accord showed one line of 15 characters ("Take exit 11 to").
 OFF, GAS, STEERING_ONLY, PAUSED = "Openpilot off", "Gas override", "Steering only", "Paused"
 STOPPED, STOPPING = "Stopped", "Stopping"
-SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow: car ahead", "Slowing", "Close", "Following", "Cruising"
+SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow: car ahead", "Slowing", "Close", "Car", "Cruising"  # Car 1.2s 42 mpg
 
 FRESH_S = 1.0          # older than this: nothing is sent, rather than something old
 LEAD_LOST_S = 0.75     # a lead can drop out for a moment
@@ -23,7 +24,7 @@ SETTLE_S = 0.5         # another text has to last this long to show
 READ_S = 2.0           # and a text stays at least this long
 FOLLOWING_S = 3.0      # farther than this is only a car up the road
 CLOSE_S, NOT_CLOSE_S = 0.6, 0.7  # under the shortest following time the owner asked for (0.9 s)
-GAP_EVERY_S = 1.0      # the seconds after "Following" change at most this often: the car asks for 1 s between messages
+GAP_EVERY_S = 1.0      # the seconds after "Car" change at most this often: the car asks for 1 s between messages
 GAP_STEP = 0.08        # and not back and forth between two tenths
 CLOSE_FROM = 9.0       # m/s; in slow traffic seconds say nothing
 STOP_AHEAD = 1.0       # m/s: the model sees the car this slow at the end of its 10 s path
@@ -69,7 +70,7 @@ class DriveStatus:
 
   def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
              lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
-             model_stop: float | None = None, gas: bool = False) -> dict:
+             model_stop: float | None = None, gas: bool = False, economy: str = '') -> dict:
     if lead is not None and math.isfinite(lead) and lead > 0.0:
       self._lead, self._lead_s = lead, now_s
     elif not 0.0 <= now_s - self._lead_s <= LEAD_LOST_S:
@@ -97,6 +98,8 @@ class DriveStatus:
     distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
     seconds = self._seconds(now_s, speed)
     shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
+    if economy and self._text in (FOLLOWING, CRUISING):
+      shown += f' {economy}'
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 
@@ -107,6 +110,19 @@ class DriveReader:
   def __init__(self, sm=None, params=None):
     self.sm, self.params, self.status = sm, params, DriveStatus()
     self.symbols = SymbolTest()
+    self.fuel, self.economy = FuelReader(), FuelEconomy()
+
+  def _economy(self, now_s: float, car, metric: bool) -> str:
+    if metric:
+      return ''
+    speed = float(car.vEgoCluster)  # vEgo reads 2.5 % high on the Accord, the dash does not
+    try:
+      found = self.fuel(now_s)
+    except Exception:  # the rest of the line does not depend on it
+      return ''
+    if found is not None:
+      self.economy.add(*found, speed)
+    return self.economy.text(now_s, speed)
 
   def __call__(self) -> dict | None:
     if self.sm is None:
@@ -135,5 +151,6 @@ class DriveReader:
                               source=str(plan.longitudinalPlanSource),
                               force_stop=bool(fresh['starpilotLongitudinalPlan'] and (stop.forceStopBraking or stop.forceStopHolding)),
                               model_end=float(path[-1]) if len(path) else None,
-                              model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed))
+                              model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed),
+                              economy=self._economy(now_ns / 1e9, car, metric))
     return {**snap, 'metric': metric, 'display': lead_display(snap['distance'], metric)}

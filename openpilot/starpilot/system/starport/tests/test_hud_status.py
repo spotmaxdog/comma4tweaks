@@ -254,3 +254,13 @@ def test_every_text_fits_the_windshield_display():
             for economy in ('', '⚡', '99⛽') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
   assert all(0 < len(text) <= hs.WIDTH for text in texts), texts
   assert all(text.endswith('*') for text in texts[10:])
+
+
+def test_traffic_on_and_off_show_for_a_moment():
+  note = hs.TrafficNote()
+  assert note.update(0.0, False, "Car 1.2s") == "Car 1.2s"
+  assert note.update(1.0, True, "Car 1.2s") == "Traffic on"
+  assert note.update(1.1, True, hs.OFF) == hs.OFF
+  assert note.update(1.0 + hs.READ_S, True, "Car 1.2s") == "Car 1.2s"
+  off = note.update(5.0, False, "Car 1.2s")
+  assert off == "Traffic off" and len(off) <= hs.WIDTH

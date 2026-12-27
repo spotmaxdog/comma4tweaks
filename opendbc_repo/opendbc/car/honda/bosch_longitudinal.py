@@ -12,8 +12,8 @@ from opendbc.car.honda.brake_onset import (BRAKE_ONSET_CALIB, BrakeOnsetCompensa
                                              OVERSHOOT_TAU_S)
 from opendbc.car.honda.bosch_dwl import (DEFAULT_PROFILE, GLIDE_GAS, GLIDE_GAS_RAMP, MIN_SPEED, MODE_GLIDE, MODE_HOLD, MODE_LOAD, MODE_PASS,
                                            DriveWithLoad, hard_lead, lead_soft_start)
-from opendbc.car.honda.bosch_lead_hold import (HOLD_GAS_MAX, HOLD_MIN_SPEED, HOLD_PLAN_MIN, LOW_CUT_PLAN, LOW_SPEED, FollowLead, LeadHold,
-                                               cap_gas, lead_slows)
+from opendbc.car.honda.bosch_lead_hold import (HOLD_GAS_MAX, HOLD_LEAD_ACCEL, HOLD_MIN_SPEED, HOLD_PLAN_MIN, LOW_CUT_PLAN, LOW_SPEED, FollowLead,
+                                               LeadHold, cap_gas, lead_slows)
 from opendbc.car.honda.bosch_mild_brake import BRAKE, COAST, GAS, RESTORE, MildCoast
 from opendbc.car.honda.hill_preview import HillPreview
 from opendbc.car.honda.bosch_creep_approach import CreepApproachGate
@@ -83,6 +83,10 @@ BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while
 # plan sources the lead-following coast band (bosch_dwl.update_lead_follow) handles: a lead plan, and a cruise plan with a lead
 # present ("cruise_shaped", drive_with_load_caller.plan_source: the lead shapers lower the target after the source was picked, so
 # it is a lead-following plan in all but its label). A cruise plan that should stop is "cruise_stop" and stays stock.
+# The Traffic personality fills gaps: the gas follows the plan up quicker than GLIDE_GAS_RAMP (1.5 m/s^2 in about a second), and a push
+# that ends goes in half a second, not in three.
+TRAFFIC_GAS_UP = 600.0     # units/s
+TRAFFIC_GAS_DOWN = 1500.0  # units/s
 LEAD_FOLLOW_SOURCES = frozenset({"lead0", "lead1", "cruise_shaped"})
 CRUISE_SOURCE_DWELL_S = 0.5          # s of cruise plan source before Drive with Load reshapes the plan
 # Accord hybrid creep feedforward (Bosch-A harness Accord with the HYBRID flag only). Incident route 7 (stop behind a
@@ -435,6 +439,9 @@ class BoschLongitudinal:
     # Steady throttle behind a lead (bosch_lead_hold.py); follow_lead is the radar lead card hands in, None = none or unknown
     self.lead_hold = LeadHold(2 * DT_CTRL)
     self.follow_lead: FollowLead | None = None
+    self.traffic = False             # the Traffic personality, from card (set_traffic); False: as without it
+    self.traffic_limited = False     # its gas ramp held the last gas under the lookup's: plan - aEgo says nothing about the factors
+    self.traffic_release = False     # just switched off: its gas ramps to the glide's instead of dropping
     self.road_clear = False          # no lead near and no stop planned (set_road_clear)
     self.mild = MildCoast(2 * DT_CTRL)  # a light brake request left out for a coast (bosch_mild_brake)
     self.mild_edge = BoschABrakeEdge(2 * DT_CTRL)  # the stock edge, run on beside a coast
@@ -533,6 +540,11 @@ class BoschLongitudinal:
   def set_road_clear(self, clear: bool):
     """No lead near and no stop planned, from card (drive_with_load_caller.road_clear). False: a lead, a stop, or unknown."""
     self.road_clear = bool(clear)
+
+  def set_traffic(self, on: bool):
+    """The Traffic personality (drive_with_load_caller.traffic): no steady hold behind a lead, and a quicker gas. False: off or unknown."""
+    self.traffic_release = not on and (self.traffic or self.traffic_release)
+    self.traffic = bool(on)
 
   def set_hill_preview(self, preview: HillPreview | None):
     """The grade ahead from card (drive_with_load_caller.hill_preview); None: unknown (nothing changes)."""
@@ -722,20 +734,27 @@ class BoschLongitudinal:
       # the same coast band, but with the stock brake threshold it has today and no first-touch ramp
       e2e_follow = bool(driving and self.plan_source == "e2e" and self.follow_lead is not None and CS.out.vEgo >= HOLD_MIN_SPEED)
       mild = self._mild_coast(driving and actuators.longControlState == LongCtrlState.pid, gas_pedal_force, target, CS.out.vEgo, hill_brake)
+      self.traffic_release = bool(self.traffic_release and (lead_follow or e2e_follow) and self.bosch_last_gas > GLIDE_GAS and
+                                  target >= LOW_CUT_PLAN and self.follow_lead is not None and self.follow_lead.a_lead >= HOLD_LEAD_ACCEL)
       if lead_follow or e2e_follow:
         dwl_target, brakes_allowed = self.dwl.update_lead_follow(
           gas_pedal_force, CS.out.vEgo, actuators.longControlState,
-          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard or e2e_follow)
+          bool(self.brake_edge.braking) if self.brake_edge is not None else bool(self.bosch_braking), self.lead_hard or e2e_follow or self.traffic)
         if (CS.out.vEgo < LOW_SPEED[0] and self.dwl.mode == MODE_GLIDE and
             (e2e_follow and target < LOW_CUT_PLAN or lead_slows(self.follow_lead, CS.out.vEgo))):
           # a push may be 600 there, over 2 s of ramp: a model's plan that slows the car, or a lead that slows down, cuts it at once
-          self.dwl.fast_glide = True
+          self.dwl.fast_glide = not self.traffic_release
+        if (self.traffic and self.dwl.mode == MODE_GLIDE and self.follow_lead is not None and
+            self.follow_lead.a_lead >= HOLD_LEAD_ACCEL):
+          # no hold to steady the car: the plan's own gas in the coast band too, not the glide's and then a push. When the car brakes is
+          # still the band's to say
+          self.dwl.mode, dwl_target = MODE_LOAD, gas_pedal_force
       self.lead_follow_active = bool(lead_follow and self.dwl.lead_active)
       self.dwl_mode = self.dwl.mode
       if mild == COAST:
         dwl_target, brakes_allowed, held_gas = 0.0, False, None
         self.dwl_mode, self.dwl.fast_glide = MODE_GLIDE, True  # the gas goes to the glide's at once, never above the lookup's
-      if (lead_follow or e2e_follow) and not brakes_allowed:
+      if (lead_follow or e2e_follow) and not brakes_allowed and not self.traffic:
         # the source's band above is not braking: the gas may be held. The deeper of the plan and its shaped copy decides. Never
         # on a frame of the open road's hold: that one needs a cruise plan, which has no lead
         held_gas = self.lead_hold.update(min(target, self.accel), CS.out.vEgo, v_set, hill_brake, self.follow_lead,
@@ -770,7 +789,7 @@ class BoschLongitudinal:
       # the open road's band it is the lookup's (the edge load, the push, both under the plan), and must learn: with a factor that was
       # low the plan's own gas can be too little for a headwind, and the car would sit far under the set speed. Never behind a lead
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
-          not self.launch_window_open and not self.launch_open and self.dwl_mode != MODE_GLIDE and
+          not self.launch_window_open and not self.launch_open and not self.traffic_limited and self.dwl_mode != MODE_GLIDE and
           (held_gas is None and not self.hold_release or self.dwl.gas is not None and self.dwl.throttle.fell_out and not brakes_allowed)):
         # the learner sees the command and force without the creep feedforward (creep_ff is 0 on every other car)
         learn_force = gas_pedal_force - self.creep_ff
@@ -809,9 +828,13 @@ class BoschLongitudinal:
       launch_factor = self.launch_learner.gain
     gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    if self.dwl_mode != MODE_GLIDE and held_gas is None and not self.hold_release:
+    if self.dwl_mode != MODE_GLIDE and held_gas is None and not self.hold_release and not self.traffic_limited:
       self._learn_gas_alpha(CC, CS, gas_pedal_force - self.creep_ff, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    traffic = bool(self.traffic and self.dwl_enabled and (lead_follow or e2e_follow))
+    if traffic and self.dwl_mode == MODE_LOAD:
+      self.gas = max(self.gas, GLIDE_GAS)
+    lookup_gas = self.gas
     if held_gas is not None:
       self.gas = held_gas
     elif self.dwl_mode == MODE_GLIDE:
@@ -821,13 +844,13 @@ class BoschLongitudinal:
       if self.dwl.fast_glide:
         self.gas = min(GLIDE_GAS, self.gas) if self.gas >= 0.0 else GLIDE_GAS
       else:
-        self.gas = max(GLIDE_GAS, self.bosch_last_gas - GLIDE_GAS_RAMP * 2 * DT_CTRL)
+        self.gas = max(GLIDE_GAS, self.bosch_last_gas - (TRAFFIC_GAS_DOWN if traffic else GLIDE_GAS_RAMP) * 2 * DT_CTRL)
       self.hold_release = self.hold_release and self.gas > GLIDE_GAS  # all the way down: what comes next starts from the glide
     elif self.dwl_mode == MODE_LOAD or self.hold_release:
       # back out of a glide or a held gas (or any load rise) at the same rate, not the shared +60 per frame (30 -> 292 in 0.1 s);
       # from a held gas also down, unless the plan slows the car: then what it asks is sent at once
       ramp = GLIDE_GAS_RAMP * 2 * DT_CTRL
-      ramped = min(self.gas, self.bosch_last_gas + ramp)
+      ramped = min(self.gas, self.bosch_last_gas + (TRAFFIC_GAS_UP * 2 * DT_CTRL if traffic else ramp))
       slows = self.hold_release and lead_slows(self.follow_lead, CS.out.vEgo)
       # behind a lead that slows down no gas lingers below LOW_SPEED: a push of 575 would take over 2 s to ramp off
       if self.hold_release and target >= HOLD_PLAN_MIN and not (slows and CS.out.vEgo < LOW_SPEED[0]):
@@ -838,6 +861,7 @@ class BoschLongitudinal:
         ramped = min(ramped, max(self.bosch_last_gas, GLIDE_GAS))
       self.hold_release = self.hold_release and CC.longActive and ramped != self.gas
       self.gas = ramped
+    self.traffic_limited = traffic and self.gas < lookup_gas - 1.0
     stopping = self.stopping_flag(actuators.longControlState)
     was_braking = self.bosch_braking
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,

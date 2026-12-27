@@ -78,6 +78,7 @@ from openpilot.starpilot.lateral.lane_change_status_wire import alert_wording, d
   turn_alert_direction
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
+from openpilot.starpilot.longitudinal import traffic_personality
 from openpilot.starpilot.car.toyota.gap_personality import admitted_personality, enabled as dashboard_gap_enabled
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware import HARDWARE
@@ -129,6 +130,7 @@ class SelfdriveD:
   # Card silences the radar and takes over ACC only once selfdrived is initialized, so holding that back holds both back
   engine_hold_required = False
   engine_hold_until_frame = 0
+  traffic_button = None  # traffic_personality.TrafficButton: the distance button with a fourth personality, on the hybrid Accord only
 
   def __init__(self, CP=None):
     self.params = Params()
@@ -317,6 +319,9 @@ class SelfdriveD:
     self.experimental_mode = False
     self.requested_experimental_mode = False
     self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+    if not (REPLAY or SIMULATION) and traffic_personality.supported(self.CP, self.params):
+      self.traffic_button = traffic_personality.TrafficButton(self.CP, self.params, self.personality)
+      self.cruise_event_sock = messaging.sub_sock('slcCruiseEvent')  # not conflated: every press counts
     self.toyota_dashboard_gap = dashboard_gap_enabled(self.CP, self.params)
     self.toyota_dashboard_personality = None
     self.recalibrating_seen = False
@@ -889,6 +894,8 @@ class SelfdriveD:
 
     if getattr(self, 'toyota_dashboard_gap', False):
       self.update_toyota_dash_personality()
+    elif self.traffic_button is not None:
+      self.update_traffic_button(CS)
     elif self.CP.openpilotLongitudinalControl:
       for sample, _ in samples:
         if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in sample.buttonEvents):
@@ -896,6 +903,12 @@ class SelfdriveD:
           self.params.put('LongitudinalPersonality', self.personality)
           self.events.add(EventName.personalityChanged)
 
+
+  def update_traffic_button(self, CS):
+    for event in messaging.drain_sock(self.cruise_event_sock):
+      self.traffic_button.offer(event)
+    if self.traffic_button.update(self.sm, CS, self.aol_car_state_log_ns, self.conditional_car_state_valid, time.monotonic_ns()):
+      self.personality = self._personality_param = self.traffic_button.personality
 
   def update_toyota_dash_personality(self):
     now_ns = self.aol_car_state_log_ns if REPLAY else time.monotonic_ns()
@@ -2191,6 +2204,7 @@ class SelfdriveD:
     ss.engageable = not self.events.contains(ET.NO_ENTRY)
     ss.experimentalMode = self.experimental_mode
     ss.personality = self.personality
+    traffic_personality.mark(ss, None if self.traffic_button is None else self.traffic_button.traffic)
 
     ss.alertText1 = self.AM.current_alert.alert_text_1
     ss.alertText2 = self.AM.current_alert.alert_text_2
@@ -2948,7 +2962,10 @@ class SelfdriveD:
       self.nostalgia_enabled = nostalgia_saved_enabled(self.params)
       self.refresh_saved_driving_mode(time.monotonic_ns())
       personality = self.params.get("LongitudinalPersonality", return_default=True)
-      if not self.toyota_dashboard_gap and personality != self._personality_param:
+      if self.traffic_button is not None:
+        if self.traffic_button.saved(personality, time.monotonic_ns()):
+          self.personality = self._personality_param = personality
+      elif not self.toyota_dashboard_gap and personality != self._personality_param:
         self.personality = self._personality_param = personality
       time.sleep(0.1)
 

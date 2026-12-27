@@ -9,16 +9,19 @@ below are inert on every other car (the subclass then runs the pinned update() u
   candidate; while the dead zone is enabled that call is routed through speed_error=cruise_deadband.error(...), computed
   once per frame (the engage-init call reuses it), exactly as the in-tree edit did.
 - MPC start speed floor (below): the MPC's start speed is lifted for the crawl; the planner's own filter is not touched.
+- Traffic (traffic_personality.py): the fourth personality, closer still and quick to fill a gap, on the hybrid Accord only.
 - Set speed correction (opendbc honda set_speed.py): the driver's set speed becomes the vEgo at which the dash shows it.
 - Braking start speed (BrakingStartSpeed): max(filter, vEgo) as the MPC start speed while braking for a closing radar lead, on
   any Bosch-A Honda with the radar on.
 - Stopped-lead shift (StoppedLeadShift): taken back while the lead brakes hard, same cars.
 - Set Speed Assist in bends (SET_SPEED_BEND_LAT): the lift stays on in moderate bends, same cars.
 - Highway following time (HighwayFollow): shorter than each personality's own while steadily following, same cars.
+- Coast first for a far, slower car (FarCoast): a cap on the lead candidate's braking only, hybrid Accord as above.
 - Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
 - Camera model for Stock Brake Feel (camera_model): the model frame the pinned update() qualified for the lead paths, or None.
 """
 import math
+import time
 
 import numpy as np
 
@@ -27,7 +30,7 @@ from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.starpilot.longitudinal import human_following
+from openpilot.starpilot.longitudinal import human_following, traffic_driving, traffic_personality
 from openpilot.starpilot.longitudinal.upstream.mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.bosch_a_toggles import long_tuning_active
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import NewbornLeadHold
@@ -177,6 +180,7 @@ class HighwayFollow:
   def __init__(self, dt: float):
     self.dt = dt
     self.cut = 0.0  # s taken off
+    self.low_cut = 0.0  # s, the most of it at low speed: Traffic only
     self.clear_s = 0.0
     self.urgent = False
 
@@ -190,18 +194,24 @@ class HighwayFollow:
     self.urgent = any(a <= HIGHWAY_FOLLOW_A_LEAD[off] or v_ego - v >= HIGHWAY_FOLLOW_CLOSING[off] for v, a in values)
     return not self.urgent
 
-  def update(self, radar_state, v_ego: float, base: float, target: float, eligible: bool) -> float | None:
+  def update(self, radar_state, v_ego: float, base: float, target: float, eligible: bool, low: float | None = None) -> float | None:
+    """low: the time at low speed (Traffic), or None for the personality's own there."""
     leads = [lead for lead in (radar_state.leadOne, radar_state.leadTwo) if lead.present]
     steady = eligible and np.isfinite(v_ego) and self._steady(leads, float(v_ego))
     self.clear_s = min(self.clear_s + self.dt, HIGHWAY_FOLLOW_CLEAR_S) if steady else 0.0
+    self.low_cut = max(0.0, base - low) if low is not None else max(0.0, self.low_cut - traffic_driving.FADE * self.dt)
+    low_cut = self.low_cut * float(np.interp(v_ego, traffic_driving.LOW_FOLLOW_V, (0.0, 1.0)))
     # the speed limit on the cut holds in every frame: slowing down gives the time back at once
-    most = float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (0.0, max(0.0, base - target)))) if np.isfinite(v_ego) else 0.0
+    most = float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (low_cut, max(0.0, base - target)))) if np.isfinite(v_ego) else 0.0
     if not eligible:
       self.cut = 0.0
     elif not steady:
       self.cut = max(0.0, self.cut - HIGHWAY_FOLLOW_RESTORE * self.dt)
     elif self.clear_s >= HIGHWAY_FOLLOW_CLEAR_S - 1e-6:
-      self.cut += HIGHWAY_FOLLOW_SHORTEN * self.dt
+      shorten = HIGHWAY_FOLLOW_SHORTEN
+      if low is not None:
+        shorten = max(shorten, min(traffic_driving.SHORTEN, traffic_driving.SHORTEN_MPS / max(v_ego, 1.0)))
+      self.cut += shorten * self.dt
     self.cut = min(self.cut, most)
     return base - self.cut if self.cut > 0.0 else None
 
@@ -210,6 +220,142 @@ def follow_target(personality, v_ego: float) -> float:
   # == rather than a dict lookup: a message's enum value equals the number but does not hash like it
   seconds = next((seconds for who, seconds in HIGHWAY_FOLLOW_S.items() if personality == who), math.inf)
   return seconds - STOP_DISTANCE / max(v_ego, HIGHWAY_FOLLOW_V[0]) if math.isfinite(v_ego) else math.inf
+
+
+# ---- BOSCH-A coast first for a far, slower car (hybrid Accord on the Bosch-A harness only) ----
+# Owner 2026-12-27: at 86 mph a car 415 ft ahead and about 15 mph slower got -0.82 m/s^2 when about 0.26 was enough. The foot comes off
+# first, and the brake follows the need: the steady deceleration that ends at the lead's speed FAR_COAST_GAP_MARGIN outside the owner's
+# following time. Under the first FAR_COAST_NEED the car coasts, from there on a light brake grows a little faster than the need (0.5 for
+# a need of 0.5), and from the second on the planner's whole request passes. With no light brake in between the whole request came late
+# and harder than without this. Only the lead MPC candidate is held back (min() with the model's, the cruise's and a stop's comes after
+# it), so no other brake is ever softened and no gas is added. Any doubt (FarCoast.need) gives the whole request back on that frame, and
+# it stays back until the lead has asked for no braking for FAR_COAST_REARM_S: one brake, never pulses. SIMULATED ONLY.
+# Owner 2026-12-27: only up to 20 mph of closing speed, and proven by readings in a row, so that one stray reading neither starts a coast
+# nor brakes. A coast needs FAR_COAST_CONFIRM good frames in a row. Doubt about the lead counts up by one a frame and fades slowly; at
+# FAR_COAST_DOUBTS the request is back for good. Until then a doubt that is only a speed reading, with FAR_COAST_HOLD_TTC to spare even
+# if it is true, changes nothing (at most 0.1 s); every other doubt passes the whole request on its own frame.
+FAR_COAST_V = (27.0, 31.0, 37.0)          # m/s, vEgo
+FAR_COAST_ACCEL = (-0.14, -0.17, -0.20)   # m/s^2, what the car loses with the foot off on a flat road (measured 0.14, 0.17, 0.23); not
+                                          # under -0.20, where the controller would brake. On a descent it does brake for this much.
+FAR_COAST_NEED = (0.35, 0.7)              # m/s^2
+FAR_COAST_BRAKE = -0.85                   # m/s^2, at the second: more than the need, so the need falls again
+FAR_COAST_EASE = 0.1                      # m/s^2 per s, how fast the light brake may ease off: a jumping camera speed does not pulse it
+FAR_COAST_MIN_V = 45.0 * CV.MPH_TO_MS * 1.025  # m/s, vEgo reads 2.5 % high
+FAR_COAST_MIN_V_LEAD = 40.0 * CV.MPH_TO_MS     # m/s, a slower or stopped car is braked for as ever
+FAR_COAST_MIN_TTC = 8.0                   # s
+FAR_COAST_MAX_CLOSING = 20.5 * CV.MPH_TO_MS  # m/s, 20 mph as read
+FAR_COAST_CONFIRM = 5                     # frames of 0.05 s
+FAR_COAST_DOUBTS = 3                      # frames
+FAR_COAST_DOUBT_FADE = 0.2                # frames, for each good one
+FAR_COAST_HOLD_TTC = 5.0                  # s
+FAR_COAST_SETTLE_S = 0.5                  # s, a new lead may ask for a brake this long while its readings are being proven
+FAR_COAST_GONE_S = 1.0                    # s without a lead: the next one is new and has to prove itself
+FAR_COAST_GAP_MARGIN = 0.2                # s over the following time
+FAR_COAST_A_LEAD = -0.5                   # m/s^2, the lead's aLeadK at or below this
+FAR_COAST_LEAD_LOSS = 1.5                 # m/s, or this much less speed in the camera's forecast
+FAR_COAST_LEAD_LOSS_T = 4.0               # s
+FAR_COAST_OTHER_BRAKE = -0.5              # m/s^2, the model or the cruise candidate asks for this much itself (less than that is sent as asked)
+FAR_COAST_REARM = -0.1                    # m/s^2
+FAR_COAST_REARM_S = 1.0                   # s
+
+
+class FarCoast:
+  """The lead candidate, held at a coast or a light brake while every lead is far enough for it."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.armed = False
+    self.quiet_s = 0.0
+    self.settle_s = 0.0
+    self.cap = 0.0
+    self.gone_s = 0.0
+    self.good = 0
+    self.doubts = 0.0
+    self.speed_only = False
+
+  @staticmethod
+  def camera_speeds(model, index: int, v_ego: float) -> tuple[float, float]:
+    """(the camera's speed for this lead, the speed it loses within FAR_COAST_LEAD_LOSS_T)"""
+    lead = model.leadsV3[index]
+    speeds = [float(v) for v, t in zip(lead.v, lead.t, strict=True) if t <= FAR_COAST_LEAD_LOSS_T]
+    loss = speeds[0] - min(speeds) if np.all(np.isfinite(speeds)) else math.inf
+    return v_ego + speeds[0] - float(model.velocity.x[0]), loss
+
+  def need(self, leads, model, v_ego: float, follow_s: float) -> float:
+    """The most deceleration any present lead needs (m/s^2), or inf: no coast. follow_s: the following time without STOP_DISTANCE.
+
+    speed_only: the inf is for a speed reading alone, and even that speed leaves FAR_COAST_HOLD_TTC."""
+    self.speed_only = False
+    if not v_ego >= FAR_COAST_MIN_V:
+      return math.inf
+    need, speed_doubt = 0.0, False
+    for i, lead in enumerate(leads):
+      if not lead.present:
+        continue
+      d_rel, v_lead, a_lead = float(lead.dRel), float(lead.vLead), float(lead.aLeadK)
+      v_camera, loss = self.camera_speeds(model, i, v_ego)
+      if not math.isfinite(d_rel + v_lead + a_lead + v_camera + loss + follow_s):
+        return math.inf
+      slowest = min(v_lead, v_camera)
+      closing, room = max(v_ego - slowest, 0.0), d_rel - (follow_s + FAR_COAST_GAP_MARGIN) * v_lead - STOP_DISTANCE
+      if a_lead <= FAR_COAST_A_LEAD or loss >= FAR_COAST_LEAD_LOSS or room <= 0.0 or d_rel <= FAR_COAST_HOLD_TTC * closing:
+        return math.inf
+      lead_need = closing ** 2 / (2.0 * room)
+      speed_doubt |= (slowest < FAR_COAST_MIN_V_LEAD or closing > FAR_COAST_MAX_CLOSING or d_rel <= FAR_COAST_MIN_TTC * closing or
+                      lead_need >= FAR_COAST_NEED[1])
+      need = max(need, lead_need)
+    self.speed_only = speed_doubt
+    return math.inf if speed_doubt else need
+
+  def update(self, target: float, leads, model, v_ego: float, follow_s: float, allowed: bool) -> float:
+    """allowed: nothing else brakes, stops or warns. Never under target; over it only up to the coast or the light brake."""
+    if not math.isfinite(target):
+      self.reset()
+      return target
+    if target >= FAR_COAST_REARM:
+      self.quiet_s += self.dt
+    else:
+      if self.quiet_s >= FAR_COAST_REARM_S:
+        self.settle_s = FAR_COAST_SETTLE_S
+      self.quiet_s = 0.0
+    self.settle_s -= self.dt
+    if allowed and not any(lead.present for lead in leads):  # nothing to coast for
+      self.gone_s += self.dt
+      if self.gone_s > FAR_COAST_GONE_S:
+        self.armed, self.good, self.doubts, self.cap = False, 0, 0.0, 0.0
+      return target
+    self.gone_s = 0.0
+    try:
+      need = self.need(leads, model, float(v_ego), follow_s) if allowed else math.inf
+    except (AttributeError, IndexError, TypeError, ValueError):  # no fresh model frame, or one without leads
+      need, self.speed_only, allowed = math.inf, False, False
+    if need == math.inf:
+      self.good, self.doubts = 0, self.doubts + 1.0
+      if not allowed or self.doubts >= FAR_COAST_DOUBTS:
+        if self.armed or not allowed:
+          self.quiet_s = self.settle_s = 0.0
+        self.armed, self.cap = False, 0.0
+      return max(target, self.cap) if self.armed and self.speed_only else target
+    self.good, self.doubts = self.good + 1, max(0.0, self.doubts - FAR_COAST_DOUBT_FADE)
+    if not self.armed:
+      self.cap = 0.0
+      if self.good < FAR_COAST_CONFIRM or max(self.quiet_s - FAR_COAST_REARM_S, self.settle_s) < 0.0:
+        return target
+      self.armed, self.doubts = True, 0.0
+    coast = float(np.interp(v_ego, FAR_COAST_V, FAR_COAST_ACCEL))
+    self.cap = min(float(np.interp(need, FAR_COAST_NEED, (coast, FAR_COAST_BRAKE))), self.cap + FAR_COAST_EASE * self.dt)
+    return max(target, self.cap)
+
+
+def owner_follow_s(personality, v_ego: float) -> float:
+  """The following time HighwayFollow settles at, without STOP_DISTANCE; inf (no coast) for an unknown personality."""
+  target = follow_target(personality, v_ego)
+  if not math.isfinite(target):
+    return math.inf
+  base = _upstream.get_T_FOLLOW(personality)
+  return float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (base, min(base, target))))
 
 
 def cruise_deadband_for(CP):
@@ -252,12 +398,38 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       sm = self._frame_sm
       if self.highway_follow is not None and sm is not None:
         follow = self.highway_follow.update(radarstate, sm['carState'].vEgo, _upstream.get_T_FOLLOW(personality),
-                                            follow_target(personality, sm['carState'].vEgo), sm['carControl'].longActive)
+                                            follow_target(personality, sm['carState'].vEgo), sm['carControl'].longActive,
+                                            traffic_driving.LOW_FOLLOW_S if self._traffic else None)
         if follow is not None:
           lane_change = kwargs.get('follow_seconds')
           kwargs['follow_seconds'] = follow if lane_change is None else min(follow, lane_change)
       return stock_mpc_update(radarstate, personality=personality, **kwargs)
     self.mpc.update = mpc_update
+    self._traffic = False
+    self.gap_fill = None
+    if self.highway_follow is not None and self.bosch_a_long is not None and traffic_personality.this_car(CP):
+      self.gap_fill = traffic_driving.GapFill(self.dt)
+      self._fill_share = 0.0
+      stock_lead, stock_gate = self.bosch_a_long.lead, self.follow_gate.update
+
+      def lead(**kwargs):
+        # one more candidate for the lead plan, only ever above it; the min() with the set speed, every ceiling and a stop stays
+        out, sm = stock_lead(**kwargs), self._frame_sm
+        blocked = any(kwargs.get(name, True) for name in ('stopping', 'standstill', 'reset_state', 'fcw', 'driver_override'))
+        fill, self._fill_share = self.gap_fill.update(sm, self._traffic, min(out, kwargs['target']), float(self.mpc.params[0, 4]),
+                                                      _upstream.get_T_FOLLOW(sm['selfdriveState'].personality), blocked)
+        if fill is not None:
+          return max(out, fill)
+        return min(out, traffic_driving.keep_gap(sm, float(self.mpc.params[0, 4]))) if self._traffic and not blocked else out
+
+      def follow_gate(sm, *, a_e2e, a_mpc, **kwargs):
+        # behind a gap wider than wanted the lead plan also takes the place of the model's mild request
+        floor = stock_gate(sm, a_e2e=a_e2e, a_mpc=a_mpc, **kwargs)
+        if self._fill_share <= 0.0 or not a_e2e >= traffic_driving.MODEL_BRAKES or a_mpc <= a_e2e:
+          return floor
+        mine = a_e2e + self._fill_share * (a_mpc - a_e2e)
+        return mine if floor is None else max(floor, mine)
+      self.bosch_a_long.lead, self.follow_gate.update = lead, follow_gate
     # the pinned update() asks element 0 of this tuple for the lead paths
     self.hard_lead_paths = None
     if long_tuning_active(CP) and self.bosch_a_model_leads is not None:
@@ -271,6 +443,25 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
         self.bosch_a_long.camera_model = qualified_model_leads(sm, now_ns, history)
         return self.bosch_a_long.camera_model
       self.bosch_a_human = (*self.bosch_a_human[:2], camera_model_leads, *self.bosch_a_human[3:])
+    self.far_coast = None
+    if self.start_speed_floor and self.bosch_a_long is not None:  # the Accord hybrid: the coast figures and the controller's coast band are its own
+      self.far_coast = FarCoast(self.dt)
+      shaped_lead = self.bosch_a_long.lead
+
+      def coast_first_lead(**kwargs):
+        # the pinned update() shapes the lead candidate here, after this frame's cruise candidate and before min(candidates)
+        target = shaped_lead(**kwargs)
+        sm = self._frame_sm
+        if sm is None or kwargs['reset_state'] or kwargs['standstill'] or self._traffic:  # Traffic closes in faster: its brake is not eased
+          self.far_coast.reset()
+          return target
+        action, v_ego = sm['modelV2'].action, kwargs['v_ego']
+        allowed = bool(not (kwargs['stopping'] or kwargs['fcw'] or self.bosch_a_long.emergency or action.shouldStop or
+                            sm['controlsState'].forceDecel) and
+                       action.desiredAcceleration > FAR_COAST_OTHER_BRAKE and self.a_cruise > FAR_COAST_OTHER_BRAKE)
+        return self.far_coast.update(target, (kwargs['lead_one'], kwargs['lead_two']), self.bosch_a_long.camera_model, v_ego,
+                                     owner_follow_s(sm['selfdriveState'].personality, v_ego), allowed)
+      self.bosch_a_long.lead = coast_first_lead
 
   def _dead_zone_error(self, sm, v_cruise, v_ego):
     """cruise_deadband.error for this frame, as the in-tree edit computed it (active outside reset_state)."""
@@ -284,6 +475,9 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
     # forwards every keyword plannerd passes (cruise_ceiling, stop_plan, stop_room, wheel_coast, ...): the pinned update()
     # gains new ones with each upstream merge, and a fixed list here would crash the planner on the Accord
     self._frame_sm = sm
+    if self.gap_fill is not None:
+      now_ns = kwargs.get('now_ns')
+      self._traffic = traffic_personality.active(sm, time.monotonic_ns() if now_ns is None else now_ns)
     self._frame_speed_error = None
     self._frame_set_speed = False
     if self.bosch_a_long is not None:

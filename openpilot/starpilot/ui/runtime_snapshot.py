@@ -58,6 +58,7 @@ from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, Obser
                                                 OnroadState, SpeedLimitObservation, is_personality_notice, speed_limit_from_message)
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
                                                               positive, retaining_limit)
+from openpilot.starpilot.longitudinal import traffic_personality
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
 from openpilot.starpilot.ui.onroad_drive_notes import GapMeter, SlowNote, slow_reason
 from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightStopTimer, light_stop_hard_ok, light_stop_qualifies
@@ -322,6 +323,8 @@ class PersonalityNotice:
       personality = int(getattr(value, "raw", value))
       if personality not in (0, 1, 2) or event_ns <= 0 or event_ns > now_ns:
         raise ValueError("Invalid personality observation")
+      if traffic_personality.selected(source):
+        personality = 3
     except (AttributeError, TypeError, ValueError):
       self._drive_frame = None
       self._last = None
@@ -333,7 +336,7 @@ class PersonalityNotice:
       self._until_ns = 0
     elif personality != self._last:
       self._last = personality
-      self._label = ("Aggressive", "Standard", "Relaxed")[personality]
+      self._label = ("Aggressive", "Standard", "Relaxed", "Traffic")[personality]
       self._until_ns = event_ns + 1_500_000_000
     if hide:
       self._until_ns = 0
@@ -1089,7 +1092,8 @@ class RuntimeSnapshotAdapter:
                            self._switchback.sample_state(slc, drive_id=drive_id, now_ns=now_ns,
                              event_ns=int(sm.logMonoTime['slcState']))),
                          traffic_mode=bool(traffic is not None and traffic.state == 'active'),
-                         traffic_selected=bool(started and self._traffic.drive_id == drive_id and self._traffic.requested),
+                         traffic_selected=bool(started and (self._traffic.drive_id == drive_id and self._traffic.requested or
+                                                            traffic_personality.selected(display_selfdrive))),
                          traffic_display=traffic,
                          torque_utilization=torque.utilization if torque.utilization is not None else 0.0,
                          torque_source_available=torque.utilization is not None,

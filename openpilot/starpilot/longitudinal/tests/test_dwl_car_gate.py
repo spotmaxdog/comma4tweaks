@@ -60,6 +60,6 @@ def test_accord_subscribes_only_with_the_flag(flag, monkeypatch, tmp_path):
   monkeypatch.setattr(cruise_deadband, "bosch_a_harness", lambda _cp: True)
   services = ["pandaStates"]
   assert drive_with_load_caller.subscribe(cp, services) is True
-  assert services == ["pandaStates", "longitudinalPlan", "radarState"]
+  assert services == ["pandaStates", "longitudinalPlan", "radarState", "selfdriveState"]
   assert enabled_for(cp, flag) is True
   assert CruiseDeadband(True, "narrow", flag_path=flag).accel_request(20.0, 19.0, True, 0.05, v_set=20.0) is not None

@@ -9,6 +9,7 @@ import math
 import time
 
 from opendbc.car.honda.bosch_dwl import lockup_state
+from openpilot.starpilot.longitudinal.traffic_personality import selected
 from openpilot.starpilot.system.starport.fuel import FuelEconomy, FuelReader
 from openpilot.starpilot.system.starport.hud_symbols import SymbolTest
 from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
@@ -41,6 +42,19 @@ def lead_display(meters: float | None, metric: bool) -> tuple[int, int]:
   size, unit = (meters or 0.0, UNIT_METERS) if metric else ((meters or 0.0) * 3.28084, UNIT_FEET)
   step = 5 if metric else 10
   return (max(1, round(size / step)) * step * 1000 if size > 0.0 else 0), unit
+
+
+class TrafficNote:
+  """"Traffic on" and "Traffic off" for a moment after the distance button changed it. Never in the place of AT_ONCE's."""
+  def __init__(self):
+    self._on: bool | None = None
+    self._until_s = -math.inf
+
+  def update(self, now_s: float, on: bool, text: str) -> str:
+    if self._on is not None and on != self._on:
+      self._until_s = now_s + READ_S
+    self._on = on
+    return ("Traffic on" if on else "Traffic off") if now_s < self._until_s and text not in AT_ONCE else text
 
 
 class DriveStatus:
@@ -136,6 +150,7 @@ class DriveReader:
     self.sm, self.params, self.status = sm, params, DriveStatus()
     self.symbols = SymbolTest()
     self.fuel, self.economy = FuelReader(), FuelEconomy()
+    self.traffic = TrafficNote()
 
   def _economy(self, now_s: float, car, metric: bool) -> str:
     if metric:
@@ -178,4 +193,5 @@ class DriveReader:
                               model_end=float(path[-1]) if len(path) else None,
                               model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed),
                               economy=self._economy(now_ns / 1e9, car, metric), locked=direct_drive(car))
+    snap['road'] = self.traffic.update(now_ns / 1e9, selected(sm['selfdriveState']), snap['road'])
     return {**snap, 'metric': metric, 'display': lead_display(snap['distance'], metric)}

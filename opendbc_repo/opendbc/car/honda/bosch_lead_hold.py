@@ -7,6 +7,7 @@ While the lead drives steadily the foot stays still here:
   - the held gas is the gas that holds this speed on this grade (a slow grade estimate), plus a small trim toward the lead's
     speed and the planner's gap. It stays put until the wanted gas is HOLD_STILL away, then moves slowly.
   - the gas also stays under Drive with Load's cap while the lead is what holds the car back (cap_share).
+  - while the plan keeps asking for more behind a long gap it aims up to CLOSE_SPEED over the lead's speed, to close up.
   - it lets go on the same frame for anything that may need the brake: the source's own band brakes, a plan under
     HOLD_PLAN_MIN, a short time to contact or time gap, a braking lead, a closing speed or a speed error past the band.
   - outside the hold, a plan of zero or more (or one no lower than HOLD_PLAN_MIN behind a lead that is not closing) gets the same gas
@@ -54,6 +55,23 @@ HOLD_SPEED_GAIN = 0.06     # m/s^2 per m/s off the lead's speed
 HOLD_PLAN_GAIN = 0.15
 HOLD_PLAN_TAU = 4.0        # s
 HOLD_TRIM_MAX = 0.12       # m/s^2
+# Closing up to the chosen gap. Route 0000003f, 2026-12-27: the plan asked for +0.2 to +0.35 m/s^2 for minutes, 1.8-2.4 s behind a steady
+# car, and the hold only matched that car's speed (owner: the real gap has to become the chosen one, with a steady foot). While the plan
+# keeps asking and the gap is long, the hold aims a little over the lead's speed. The chosen gap is not known here: the plan's own request
+# fades as it is reached, and under CLOSE_TIME_GAP it is the lead's speed again whatever the plan says (so the last bit to Aggressive's
+# 0.9 s is not closed here). Only the gas inside the hold changes: every exit of the hold, the load cap and the set speed stay as they
+# are. SIMULATED ONLY.
+CLOSE_SPEED = 1.0          # m/s over the lead's speed at most; with CLOSE_GAIN the real roads gave 0.5-1 (1-2 mph)
+# From none to all of it: the owner's following times hold in full from 65 mph (bosch_a_upstream HIGHWAY_FOLLOW_V). Starting
+# at 45 mph instead gave one contact more behind replayed leads braking at 5 m/s^2 (Standard, at 49 mph: 3 of 50 instead of 2)
+CLOSE_FROM = (26.0, 29.0)  # m/s
+CLOSE_PLAN = (0.08, 0.24)  # m/s^2, the low-passed request: from none to all of it
+CLOSE_TIME_GAP = (1.4, 1.7)  # s, the same; clear of HOLD_MIN_TIME_GAP, where the hold ends
+CLOSE_CREST = (-0.02, -0.01)  # m/s^2, the hill term falling away faster than HOLD_HILL_TAU follows it: over a crest the car speeds up by itself
+CLOSE_LEAD_ACCEL = -0.3    # m/s^2: not toward a lead that slows, well before HOLD_LEAD_ACCEL ends the hold
+CLOSE_RISE = 0.3           # m/s per s it comes in; it goes at once
+CLOSE_GAIN = 0.12          # m/s^2 per m/s; HOLD_SPEED_GAIN alone was lost in the error of the gas table
+CLOSE_TRIM_MAX = 0.20      # m/s^2, with the trim above
 HOLD_STILL = 15.0          # gas units the wanted gas may differ before the foot moves (it stops within HOLD_STILL_END)
 HOLD_STILL_END = 3.0
 HOLD_SLEW = 10.0           # gas units per s while it moves; a large error (a crest, a long hill) is closed in HOLD_CATCH_UP_S
@@ -150,6 +168,7 @@ class LeadHold:
     self.moving = False   # the held gas is on its way to the wanted one
     self.foot = 0.0
     self.settle_s = 0.0
+    self.close = 0.0      # m/s over the lead's speed, to close up
     self.low = 0.0        # low_share of this frame
     self.hill = None      # low-passed hill term
     self.hill_now = None  # and the quick one of LOW_CREST_TAU
@@ -165,8 +184,17 @@ class LeadHold:
   def _see_lead(self, lead: FollowLead):
     last, self.last_lead = self.last_lead, lead
     if last is None or abs(lead.d_rel - last.d_rel) > NEW_LEAD_DISTANCE or abs(lead.v_lead - last.v_lead) > NEW_LEAD_SPEED:
-      self.v_lead, self.holding, self.settle_s = None, False, 0.0
+      self.v_lead, self.holding, self.settle_s, self.close = None, False, 0.0, 0.0
     self.v_lead = self._low_pass(self.v_lead, lead.v_lead, HOLD_LEAD_TAU)
+
+  def _close_up(self, plan_accel: float, lead: FollowLead, v_ego: float, v_set: float) -> float:
+    """m/s over the lead's speed the hold aims at, never over the set speed. 0: the lead's speed, as before; also under CLOSE_FROM."""
+    want = 0.0
+    if plan_accel >= 0.0 and lead.a_lead >= CLOSE_LEAD_ACCEL and math.isfinite(lead.d_rel):
+      want = CLOSE_SPEED * float(min(np.interp(self.plan, CLOSE_PLAN, (0.0, 1.0)), np.interp(lead.d_rel / max(v_ego, 1.0), CLOSE_TIME_GAP, (0.0, 1.0)),
+                                     np.interp(self.hill_now - self.hill, CLOSE_CREST, (0.0, 1.0)), np.interp(v_ego, CLOSE_FROM, (0.0, 1.0))))
+    self.close = min(want, self.close + CLOSE_RISE * self.dt)
+    return min(self.close, max(v_set - self.v_lead, 0.0))
 
   def _hill_gas(self) -> float:
     if self.low == 0.0:
@@ -196,13 +224,13 @@ class LeadHold:
     self.hill_now = self._low_pass(self.hill_now, hill, LOW_CREST_TAU)
     self.plan = self._low_pass(self.plan, plan_accel, HOLD_PLAN_TAU)
     if lead is None or v_ego < HOLD_MIN_SPEED:
-      self.holding, self.settle_s, self.last_lead, self.v_lead = False, 0.0, None, None
+      self.holding, self.settle_s, self.close, self.last_lead, self.v_lead = False, 0.0, 0.0, None, None
       return None
     self._see_lead(lead)
     self.cap_gas, self.cap_share = cap_gas, cap_share(lead, v_ego)
     if (lead.ttc < HOLD_MIN_TTC or lead.d_rel < HOLD_MIN_TIME_GAP * v_ego or lead.closing > HOLD_CLOSING or
         lead.a_lead < HOLD_LEAD_ACCEL):
-      self.holding, self.settle_s = False, 0.0
+      self.holding, self.settle_s, self.close = False, 0.0, 0.0
       return None
 
     speed_error = min(self.v_lead, v_set) - v_ego
@@ -212,7 +240,9 @@ class LeadHold:
     closing_down = plan_accel < 0.0 and lead.closing > 0.0
     gap_plan = _mix(self.low, self.plan - LOW_PLAN_REST, max(self.plan, 0.0))
     trim = _mix(self.low, LOW_SPEED_GAIN, HOLD_SPEED_GAIN) * speed_error + HOLD_PLAN_GAIN * gap_plan
-    wanted = self._gas(float(np.clip(trim, -HOLD_TRIM_MAX, HOLD_TRIM_MAX)), v_ego)
+    close = CLOSE_GAIN * self._close_up(plan_accel, lead, v_ego, v_set)
+    wanted = float(np.clip(trim, -HOLD_TRIM_MAX, HOLD_TRIM_MAX))
+    wanted = self._gas(min(wanted + close, CLOSE_TRIM_MAX) if close > 0.0 else wanted, v_ego)
     if not self.holding:
       ready = (HOLD_PLAN_MIN_IN <= plan_accel <= HOLD_PLAN_MAX_IN and abs(speed_error) <= HOLD_BAND_IN and not closing_down and
                lead.closing <= HOLD_CLOSING_IN and lead.a_lead >= HOLD_LEAD_ACCEL_IN and v_ego >= HOLD_MIN_SPEED_IN)

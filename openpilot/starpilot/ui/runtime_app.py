@@ -95,6 +95,7 @@ from openpilot.starpilot.favorites.actions import (BOOKMARK, CYCLE_PERSONALITY, 
 from openpilot.starpilot.favorites.state import FavoriteAction
 from openpilot.starpilot.ui.tesla_speed_actions import TeslaSpeedActions
 from openpilot.starpilot.favorites.layout_actions import layout_actions
+from openpilot.starpilot.longitudinal import traffic_personality
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.settings_state import Destination, SettingsAction, SettingsActionKind
 from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellRequest, ShellSnapshot, ShellView
@@ -474,7 +475,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                                token=repr((drive, bookmark_available)),
                                invoke=lambda: self._bookmark_authority() and bookmark()),
       CYCLE_PERSONALITY: FavoriteAction(CYCLE_PERSONALITY, "Cycle Driving Personality", kind="enum",
-                                      state_label=("Aggressive", "Standard", "Relaxed")[current_personality],
+                                      state_label="Traffic" if traffic_personality.shown(ui_state.sm) else
+                                      ("Aggressive", "Standard", "Relaxed")[current_personality],
                                       available=personality_available, reason="" if personality_available else "Longitudinal control required",
                                       token=repr((drive, current_personality, personality_available)),
                                       invoke=lambda: cycle_personality(1)),
@@ -622,7 +624,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if not authorized:
         continue
       try:
-        if command.action == 1:
+        if command.action == 1 and not traffic_personality.owned(ui_state.sm):  # else selfdrived steps it
           self._native_favorite_actions()
           if self._wheel_personality is not None:
             self._wheel_personality()

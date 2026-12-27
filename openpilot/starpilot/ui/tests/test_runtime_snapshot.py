@@ -784,6 +784,19 @@ class TestRuntimeSnapshot(unittest.TestCase):
       self.assertEqual(notice.update(NS(personality=2), drive_frame=1, event_ns=NOW, now_ns=NOW,
                                      native_alert=safety, hide=True), safety)
 
+  def test_traffic_shows_as_a_fourth_personality(self):
+    ui = ui_fake()
+    source = ui.sm.messages['selfdriveState']
+    source.personality, source.deprecated = NS(raw=0), NS(alertSound='engage')
+    adapter = RuntimeSnapshotAdapter(ui)
+    self.assertFalse(adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.traffic_selected)
+    source.deprecated = NS(alertSound='prompt')
+    shown = adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad
+    self.assertEqual((shown.alert.text1, shown.traffic_selected, shown.traffic_mode), ('Traffic', True, False))
+    source.deprecated = NS(alertSound='engage')
+    shown = adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad
+    self.assertEqual((shown.alert.text1, shown.traffic_selected), ('Aggressive', False))
+
   def test_personality_notice_clears_on_invalid_source_and_new_drive(self):
     ui = ui_fake()
     ui.sm.messages['selfdriveState'].personality = NS(raw=1)

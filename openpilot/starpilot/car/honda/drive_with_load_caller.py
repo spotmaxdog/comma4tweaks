@@ -18,6 +18,7 @@ import time
 
 SERVICE = "longitudinalPlan"
 LEAD_SERVICE = "radarState"
+STATE_SERVICE = "selfdriveState"  # the Traffic personality
 SERVICES = (SERVICE, LEAD_SERVICE)
 STALE_NS = 300_000_000  # 0.3 s: the planner runs at 20 Hz
 
@@ -31,7 +32,7 @@ def subscribe(CP, subscribed_services: list[str]) -> bool:
     return False
   on = read_drive_with_load()[0]
   if on:
-    subscribed_services.extend(name for name in SERVICES if name not in subscribed_services)
+    subscribed_services.extend(name for name in (*SERVICES, STATE_SERVICE) if name not in subscribed_services)
   return on
 
 
@@ -129,6 +130,13 @@ def road_clear(sm, now_ns: int | None = None) -> bool:
     return False
 
 
+def traffic(sm, now_ns: int | None = None) -> bool:
+  """The Traffic personality is on (starpilot/longitudinal/traffic_personality.py). Missing, invalid or stale is off: the steady throttle
+  runs as without it. Card's own checks of selfdriveState are left alone, so not _fresh()."""
+  from openpilot.starpilot.longitudinal.traffic_personality import active
+  return active(sm, time.monotonic_ns() if now_ns is None else now_ns)
+
+
 _hill_fd: int | None = None
 
 
@@ -154,6 +162,8 @@ def update(card, now_ns: int | None = None) -> None:
     owner.set_lead_brake(lead_brake(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_follow_lead"):
     owner.set_follow_lead(follow_lead(card.sm, now_ns))
+  if owner is not None and hasattr(owner, "set_traffic"):
+    owner.set_traffic(traffic(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_road_clear"):
     owner.set_road_clear(road_clear(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_hill_preview"):

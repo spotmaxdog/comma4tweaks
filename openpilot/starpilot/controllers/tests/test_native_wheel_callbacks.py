@@ -123,6 +123,20 @@ def test_card_receipt_invokes_real_native_bookmark_and_quick_select_callback(nat
   assert calls == ['bookmark', 'bookmark']
 
 
+@pytest.mark.parametrize('sound,steps', [('none', [2]), ('engage', []), ('prompt', [])])
+def test_the_distance_button_steps_the_personality_here_unless_selfdrived_does(native_session, monkeypatch, sound, steps):
+  runtime, session, ui, _, calls = native_session
+  ui.sm['selfdriveState'] = NS(enabled=True, personality=0, deprecated=NS(alertSound=sound))
+  ui.params.put('LongitudinalPersonality', 0, block=True)
+  publisher = Publisher()
+  WheelPublisher(ui.params).publish((('DistanceButtonControl', 1),), ui.CP, publisher, now_ns=NOW, drive_id=DRIVE,
+                                    source_car_ns=NOW, source_control_ns=NOW)
+  queue = [messaging.log_from_bytes(publisher.events[-1][1])]
+  monkeypatch.setattr(runtime.messaging, 'recv_one_or_none', lambda _: queue.pop(0) if queue else None)
+  session._poll_wheel(NOW)
+  assert calls == steps
+
+
 def test_actual_native_traffic_and_coast_callbacks_emit_owner_requests(native_session):
   _, session, _, sender, _ = native_session
   actions = session._native_favorite_actions()

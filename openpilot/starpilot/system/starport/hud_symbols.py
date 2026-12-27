@@ -13,7 +13,10 @@ FLAG = "/data/honda_hud_symbols"
 EACH_S = 3.0
 _L, _R, _N = ns.SIDE_LEFT, ns.SIDE_RIGHT, ns.SIDE_UNSPECIFIED
 _BOTH = ((_L, " L"), (_R, " R"))
+# signs that could stand for a gear: does the car's font have them? The letter tells which one stayed empty
+SIGNS = "\u2699\u263c\u00a4\u25ce\u203b\u25cf*"
 SYMBOLS = (
+  *((f"Sign {letter} {sign}", ns.EVENT_STRAIGHT, _N) for letter, sign in zip("ABCDEFG", SIGNS, strict=True)),
   ("Straight", ns.EVENT_STRAIGHT, _N),
   *((name + end, event, side) for name, event in (
     ("Slight", ns.EVENT_SLIGHT_TURN), ("Turn", ns.EVENT_TURN), ("Sharp", ns.EVENT_SHARP_TURN), ("U-turn", ns.EVENT_U_TURN),

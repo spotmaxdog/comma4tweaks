@@ -107,9 +107,9 @@ class TestPlanner(unittest.TestCase):
 
   def test_each_personality_on_this_car_only(self):
     who = log.LongitudinalPersonality
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive)[-1], 0.8, places=5)
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.standard)[-1], 1.0, places=5)
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.relaxed)[-1], 1.2, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive)[-1], 0.8 - 6 / 31, places=5)  # 0.8 s with the MPC's own 6 m
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.standard)[-1], 1.0 - 6 / 31, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.relaxed)[-1], 1.2 - 6 / 31, places=5)
     self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who.aggressive, long_active=False)[-1], 1.25, places=5)
     for cp in OTHER_CARS:
       if not planner.long_tuning_active(cp):
@@ -117,8 +117,8 @@ class TestPlanner(unittest.TestCase):
 
   def test_a_lane_change_keeps_its_shorter_time(self):
     who = log.LongitudinalPersonality.aggressive
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=0.7)[-1], 0.7, places=5)
-    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=1.2)[-1], 0.8, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=0.55)[-1], 0.55, places=5)
+    self.assertAlmostEqual(self.follow_times(ACCORD_HYBRID, who, lane_change=1.2)[-1], 0.8 - 6 / 31, places=5)
 
 
 class TestBendLimit(unittest.TestCase):

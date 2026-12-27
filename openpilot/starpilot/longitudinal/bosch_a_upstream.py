@@ -28,6 +28,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.starpilot.longitudinal import human_following
+from openpilot.starpilot.longitudinal.upstream.mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.bosch_a_toggles import long_tuning_active
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import NewbornLeadHold
 from openpilot.starpilot.longitudinal.upstream import planner as _upstream
@@ -156,7 +157,8 @@ SET_SPEED_BEND_LAT = [1.5, 2.0]  # m/s^2: the whole lift at the first, none at t
 
 
 # ---- BOSCH-A highway following time (any Bosch-A Honda with the radar on) ----
-# Owner 2026-12-27: these times behind the car ahead at highway speed (get_T_FOLLOW has 1.25, 1.45 and 1.75 s). Only in steady
+# Owner 2026-12-27: these times behind the car ahead at highway speed, as measured on the road: the MPC adds STOP_DISTANCE (6 m) to
+# time * speed, so it is taken off here. Its own 1.25, 1.45 and 1.75 s (get_T_FOLLOW) are without it. Only in steady
 # following of radar leads: while one brakes or is being closed on, the personality's own time comes back, HIGHWAY_FOLLOW_RESTORE.
 # HIGHWAY_FOLLOW_V: a narrower blend would make the distance (time * speed) shrink as the car speeds up.
 HIGHWAY_FOLLOW_S = {log.LongitudinalPersonality.aggressive: 0.8, log.LongitudinalPersonality.standard: 1.0,
@@ -204,9 +206,10 @@ class HighwayFollow:
     return base - self.cut if self.cut > 0.0 else None
 
 
-def follow_target(personality) -> float:
+def follow_target(personality, v_ego: float) -> float:
   # == rather than a dict lookup: a message's enum value equals the number but does not hash like it
-  return next((seconds for who, seconds in HIGHWAY_FOLLOW_S.items() if personality == who), math.inf)
+  seconds = next((seconds for who, seconds in HIGHWAY_FOLLOW_S.items() if personality == who), math.inf)
+  return seconds - STOP_DISTANCE / max(v_ego, HIGHWAY_FOLLOW_V[0]) if math.isfinite(v_ego) else math.inf
 
 
 def cruise_deadband_for(CP):
@@ -249,7 +252,7 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       sm = self._frame_sm
       if self.highway_follow is not None and sm is not None:
         follow = self.highway_follow.update(radarstate, sm['carState'].vEgo, _upstream.get_T_FOLLOW(personality),
-                                            follow_target(personality), sm['carControl'].longActive)
+                                            follow_target(personality, sm['carState'].vEgo), sm['carControl'].longActive)
         if follow is not None:
           lane_change = kwargs.get('follow_seconds')
           kwargs['follow_seconds'] = follow if lane_change is None else min(follow, lane_change)

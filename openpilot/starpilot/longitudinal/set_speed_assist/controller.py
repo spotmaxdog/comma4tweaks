@@ -197,6 +197,7 @@ class SetSpeedAssistController:
     self._polled = False
     self.enabled = False
     self.fade_jerk = FADE_JERK
+    self.fade_lat_bp = FADE_LAT_BP  # bosch_a_upstream.py sets wider ones
     self._reset(Inhibit.disabled)
 
   def _reset(self, reason) -> None:
@@ -285,7 +286,7 @@ class SetSpeedAssistController:
     self.launch = 0. if held else (1. - at_speed) * lead_launch(lead, v_ego, lead_confirmed(sm, lead))
     self.gain = min(float(np.interp(a_model, GAIN_BP, [0., 1.])), self.plan_fade) * (at_speed + self.launch)
     gap = max(0., self.floor - a_model)
-    fade = float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.]))
+    fade = float(np.interp(lat_ahead, self.fade_lat_bp, [1., 0.]))
     fade_step = self.fade_jerk * self.dt / max(gap, MIN_GAP)
     self.fade = fade if self._fresh else float(np.clip(fade, self.fade - fade_step, self.fade + fade_step))
     self._fresh = False

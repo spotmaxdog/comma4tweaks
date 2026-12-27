@@ -13,12 +13,15 @@ below are inert on every other car (the subclass then runs the pinned update() u
 - Braking start speed (BrakingStartSpeed): max(filter, vEgo) as the MPC start speed while braking for a closing radar lead, on
   any Bosch-A Honda with the radar on.
 - Stopped-lead shift (StoppedLeadShift): taken back while the lead brakes hard, same cars.
+- Set Speed Assist in bends (SET_SPEED_BEND_LAT): the lift stays on in moderate bends, same cars.
+- Highway following time (HighwayFollow): 1.0 s instead of 1.25 s with the aggressive personality, same cars.
 - Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
 - Camera model for Stock Brake Feel (camera_model): the model frame the pinned update() qualified for the lead paths, or None.
 """
 import numpy as np
 
 from opendbc.car.honda.set_speed import SAME_SPEED_TOL, set_speed_factor
+from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -143,6 +146,60 @@ class StoppedLeadShift:
     return self.value
 
 
+# ---- BOSCH-A Set Speed Assist in bends (any Bosch-A Honda with the radar on) ----
+# Owner 2026-12-27: the car sat several mph under the set speed in bends it steers through easily. The assist let go from 0.6 to
+# 1.0 m/s^2 of lateral acceleration at the current speed; on route 0000003e that was 57 % of the clear-road time over 2 mph under.
+# It still lets go at once when the model eases off for a bend, and well before the 3 m/s^2 the steering is limited to.
+SET_SPEED_BEND_LAT = [1.5, 2.0]  # m/s^2: the whole lift at the first, none at the second
+
+
+# ---- BOSCH-A highway following time (any Bosch-A Honda with the radar on) ----
+# Owner 2026-12-27: 1.0 s behind the car ahead at highway speed with the aggressive personality (1.25 s, get_T_FOLLOW). Only in
+# steady following of radar leads: while one brakes or is being closed on, the personality's own time is used, so braking for it
+# starts where it did. HIGHWAY_FOLLOW_V keeps the distance (time * speed) growing with speed all through the blend.
+HIGHWAY_FOLLOW_S = 1.0
+HIGHWAY_FOLLOW_V = (45.0 * CV.MPH_TO_MS, 60.0 * CV.MPH_TO_MS)  # all of the personality's time below, HIGHWAY_FOLLOW_S above
+HIGHWAY_FOLLOW_A_LEAD = (-0.6, -0.3)   # m/s^2, a lead's aLeadK: at or below the first it brakes, until above the second
+HIGHWAY_FOLLOW_CLOSING = (2.0, 1.0)    # m/s, at or above the first it is closed on, until below the second
+HIGHWAY_FOLLOW_CLEAR_S = 2.0           # s without either before the time shortens
+HIGHWAY_FOLLOW_SHORTEN = 0.05          # s per s
+HIGHWAY_FOLLOW_RESTORE = 1.0           # s per s
+
+
+class HighwayFollow:
+  """The following time for this frame, or None for the personality's own."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.cut = 0.0  # s taken off
+    self.clear_s = 0.0
+    self.urgent = False
+
+  def _steady(self, leads, v_ego: float) -> bool:
+    if not leads or not all(lead.radar for lead in leads):
+      return False
+    values = [(float(lead.vLead), float(lead.aLeadK)) for lead in leads]
+    if not np.all(np.isfinite(values)):
+      return False
+    off = 1 if self.urgent else 0
+    self.urgent = any(a <= HIGHWAY_FOLLOW_A_LEAD[off] or v_ego - v >= HIGHWAY_FOLLOW_CLOSING[off] for v, a in values)
+    return not self.urgent
+
+  def update(self, radar_state, v_ego: float, base: float, eligible: bool) -> float | None:
+    leads = [lead for lead in (radar_state.leadOne, radar_state.leadTwo) if lead.present]
+    steady = eligible and np.isfinite(v_ego) and self._steady(leads, float(v_ego))
+    self.clear_s = min(self.clear_s + self.dt, HIGHWAY_FOLLOW_CLEAR_S) if steady else 0.0
+    # the speed limit on the cut holds in every frame: slowing down gives the time back at once
+    most = float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (0.0, max(0.0, base - HIGHWAY_FOLLOW_S)))) if np.isfinite(v_ego) else 0.0
+    if not eligible:
+      self.cut = 0.0
+    elif not steady:
+      self.cut = max(0.0, self.cut - HIGHWAY_FOLLOW_RESTORE * self.dt)
+    elif self.clear_s >= HIGHWAY_FOLLOW_CLEAR_S - 1e-6:
+      self.cut += HIGHWAY_FOLLOW_SHORTEN * self.dt
+    self.cut = min(self.cut, most)
+    return base - self.cut if self.cut > 0.0 else None
+
+
 def cruise_deadband_for(CP):
   """A CruiseDeadband for the Bosch-A Accord with Drive with Load on, else None (nothing is read or changed)."""
   try:
@@ -173,6 +230,22 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       stock_set_cur_state(v, a)
     self.mpc.set_cur_state = set_cur_state
     self.stopped_lead_shift = None if self.mpc.stopped_lead_shift_m is None else StoppedLeadShift(self.mpc.stopped_lead_shift_m, self.dt)
+    if long_tuning_active(CP):
+      self.set_speed_assist.fade_lat_bp = SET_SPEED_BEND_LAT
+    self.highway_follow = HighwayFollow(self.dt) if long_tuning_active(CP) else None
+    stock_mpc_update = self.mpc.update
+
+    def mpc_update(radarstate, personality=log.LongitudinalPersonality.standard, **kwargs):
+      # the pinned update() passes follow_seconds only for a lane change; the shorter of the two is used
+      sm = self._frame_sm
+      if self.highway_follow is not None and sm is not None:
+        follow = self.highway_follow.update(radarstate, sm['carState'].vEgo, _upstream.get_T_FOLLOW(personality),
+                                            personality == log.LongitudinalPersonality.aggressive and sm['carControl'].longActive)
+        if follow is not None:
+          lane_change = kwargs.get('follow_seconds')
+          kwargs['follow_seconds'] = follow if lane_change is None else min(follow, lane_change)
+      return stock_mpc_update(radarstate, personality=personality, **kwargs)
+    self.mpc.update = mpc_update
     # the pinned update() asks element 0 of this tuple for the lead paths
     self.hard_lead_paths = None
     if long_tuning_active(CP) and self.bosch_a_model_leads is not None:

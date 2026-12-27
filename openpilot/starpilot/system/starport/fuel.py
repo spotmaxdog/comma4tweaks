@@ -12,6 +12,7 @@ from collections import deque
 FUEL_ADDRESS, FUEL_BUS = 804, 1
 GALLON_COUNTS = 37854.1   # 3.78541 L at 0.1 mL a count
 MILE = 1609.344           # m
+MPG = "\u26fd"            # a gas pump, one character for "mpg" on the windshield display's 13; the owner's choice
 WINDOW_S = 5.0
 ENOUGH_S = 4.0
 GAP_S = 2.5               # no counter for this long: start anew
@@ -52,14 +53,14 @@ class FuelEconomy:
       self._points.popleft()
 
   def text(self, now_s: float, speed: float) -> str:
-    """"42mpg", "EV" with no fuel used, or "" when it is not known."""
+    """"42" and the gas pump, "EV" with no fuel used, or "" when it is not known."""
     if not self._points or not 0.0 <= now_s - self._points[-1][0] <= GAP_S or not speed >= MOVING:
       self._shown, self._shown_s = "", -math.inf
       return ""
     (t0, c0, m0), (t1, c1, m1) = self._points[0], self._points[-1]
     if t1 - t0 >= ENOUGH_S and not 0.0 <= now_s - self._shown_s < SHOW_EVERY_S:
       used = c1 - c0
-      self._shown = "EV" if used == 0 else f"{min(MOST, max(1, round((m1 - m0) / MILE * GALLON_COUNTS / used)))}mpg"
+      self._shown = "EV" if used == 0 else f"{min(MOST, max(1, round((m1 - m0) / MILE * GALLON_COUNTS / used)))}{MPG}"
       self._shown_s = now_s
     return self._shown
 

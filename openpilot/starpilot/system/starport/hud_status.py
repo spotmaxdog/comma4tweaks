@@ -116,9 +116,7 @@ class DriveStatus:
     lock = self._lock(now_s, locked)
     shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
     if self._text in (FOLLOWING, CRUISING) and (economy or self._locked):
-      # "1.2s 42mpg*" behind a car, "42mpg*" on a clear road: the word only where no number says the same
-      head = seconds.strip() if self._text == FOLLOWING and seconds else '' if economy and self._text == CRUISING else self._text
-      shown = f'{head} {economy}{lock}'.lstrip(' ')
+      shown += f' {economy}{lock}'  # Car 1.2s 42(pump)*
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 

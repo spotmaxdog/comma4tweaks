@@ -177,11 +177,11 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
 
 
 @pytest.mark.parametrize('changes,text', [
-  ({'lead': 36.0}, '1.2s 42mpg\u00a0'), ({}, '42mpg\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
+  ({'lead': 36.0}, 'Car 1.2s 42⛽\u00a0'), ({}, 'Cruising 42⛽\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, hs.OFF),
 ])
 def test_economy_goes_after_the_car_ahead_and_fits(changes, text):
-  out = run(hs.DriveStatus(), 100.0, 3.0, economy='42mpg', **changes)['road']
+  out = run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', **changes)['road']
   assert out == text and len(out) <= hs.WIDTH
 
 
@@ -193,9 +193,9 @@ def drive(economy, start_s, seconds, per_s, speed=30.0, raw=0):
 
 def test_economy_from_the_fuel_counter():
   assert drive(fuel.FuelEconomy(), 100.0, 8, 0) == 'EV'
-  assert drive(fuel.FuelEconomy(), 100.0, 8, 17) in ('41mpg', '42mpg')  # 30 m/s, 1.7 mL/s
-  assert drive(fuel.FuelEconomy(), 100.0, 8, 17, raw=65500) in ('41mpg', '42mpg')  # the counter goes over
-  assert drive(fuel.FuelEconomy(), 100.0, 8, 1) == '99mpg'
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17) in ('41⛽', '42⛽')  # 30 m/s, 1.7 mL/s
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 17, raw=65500) in ('41⛽', '42⛽')  # the counter goes over
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 1) == '99⛽'
   assert drive(fuel.FuelEconomy(), 100.0, 3, 17) == ''  # too little yet
   assert drive(fuel.FuelEconomy(), 100.0, 8, 17, speed=1.0) == ''
   assert drive(fuel.FuelEconomy(), 100.0, 8, 17, speed=float('nan')) == ''
@@ -230,15 +230,15 @@ def test_a_failing_can_socket_leaves_the_rest_of_the_line(monkeypatch):
 
 def test_the_locked_gear_is_the_last_character():
   status = hs.DriveStatus()
-  out = run(status, 100.0, 3.0, lead=36.0, economy='42mpg', locked=True)['road']
-  assert out == '1.2s 42mpg*'
-  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42mpg', locked=True)['road'] == '42mpg*'
+  out = run(status, 100.0, 3.0, lead=36.0, economy='42⛽', locked=True)['road']
+  assert out == 'Car 1.2s 42⛽*'
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', locked=True)['road'] == 'Cruising 42⛽*'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True)['road'] == 'Cruising *'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True, a_target=-1.0, source='e2e')['road'] == hs.SLOWING
-  one = {**BASE, 'lead': 36.0, 'economy': '42mpg'}
+  one = {**BASE, 'lead': 36.0, 'economy': '42⛽'}
   assert status.update(103.25, **one)['road'].endswith('*')  # one odd sample changes nothing
   assert status.update(103.5, **one, locked=True)['road'].endswith('*')
-  assert run(status, 103.75, 0.5, lead=36.0, economy='42mpg')['road'] == '1.2s 42mpg\u00a0'  # same length, so the mpg stays put
+  assert run(status, 103.75, 0.5, lead=36.0, economy='42⛽')['road'] == 'Car 1.2s 42⛽\u00a0'  # same length, so the mpg stays put
 
 
 @pytest.mark.parametrize('rpm,speed,locked', [(2384.0, 30.0, True), (0.0, 30.0, False), (3300.0, 30.0, False), (1500.0, 30.0, False),
@@ -251,6 +251,6 @@ def test_direct_drive_from_engine_and_road_speed(rpm, speed, locked):
 def test_every_text_fits_the_windshield_display():
   texts = [hs.OFF, hs.GAS, hs.STEERING_ONLY, hs.PAUSED, hs.STOPPED, hs.STOPPING, hs.SLOW_LEAD, hs.SLOWING, hs.CRUISING, hs.CLOSE + ' 0.5s']
   texts += [run(hs.DriveStatus(), 100.0, 3.0, locked=True, economy=economy, **lead)['road']
-            for economy in ('', 'EV', '99mpg') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
+            for economy in ('', 'EV', '99⛽') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
   assert all(0 < len(text) <= hs.WIDTH for text in texts), texts
   assert all(text.endswith('*') for text in texts[10:])

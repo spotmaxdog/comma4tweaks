@@ -31,6 +31,7 @@ from openpilot.starpilot.ui.render_target import load_render_target
 
 from openpilot.starpilot.gps.acquisition import GpsAcquisition, acquisition_progress
 from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, PHONE_MAX_AGE_NS
+from openpilot.starpilot.navigation.guidance_hold import GuidanceHold
 from openpilot.starpilot.navigation.road_tiles import (
   DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, RoadTile, TileFormatError, TileKey, decode_road_tile,
   encode_road_tile, lat_lon, meters_per_tile, world_xy,
@@ -1218,6 +1219,7 @@ class MapFeed:
     self._source = ''
     self._route_stamp = None
     self._route_valid_until = 0
+    self._route_hold = GuidanceHold()
     self._route: tuple[tuple[float, float], ...] = ()
     self._navigation_active = False
     self._destination = ''
@@ -1273,6 +1275,16 @@ class MapFeed:
             self._route_valid_until = nav.frameMonoTime + 3_000_000_000
             route = tuple((point.latitude, point.longitude) for point in nav.route)
             self._maneuver_m = self._maneuver(nav)
+          # A GPS gap keeps the route line too, for as long as the turn card (guidance_hold).
+          if nav is None or not nav.enabled:
+            self._route_hold.clear()
+          else:
+            step, held = self._route_hold(str(nav.status), (nav.sessionId, nav.revision, nav.startedMonoTime),
+                                          {'route': route, 'distance': self._maneuver_m} if route else None, now_ns,
+                                          self._fix.speed if self._fix is not None else 0., int(nav.frameMonoTime))
+            if held and now_ns <= nav.frameMonoTime + 3_000_000_000:
+              self._route_valid_until = nav.frameMonoTime + 3_000_000_000
+              route, self._maneuver_m = step['route'], step['distance']
         except Exception:
           route = ()
         if route != self._route:

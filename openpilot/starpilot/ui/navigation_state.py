@@ -1,5 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+
+from openpilot.starpilot.navigation.guidance_hold import GuidanceHold
 
 ARRIVED_DISPLAY_M = 10.0   # this close to the final "arrive" maneuver, the card reads "Arrived"
 
@@ -50,6 +52,27 @@ def navigation_display(message, *, now_ns: int, drive_id: int) -> NavigationDisp
                              () if arrived else lanes)
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
+
+
+class NavigationHold:
+  """Keeps the turn card on the comma's and the car's screens through a short GPS gap (guidance_hold), as on the head-up display."""
+  def __init__(self) -> None:
+    self._hold = GuidanceHold()
+
+  def __call__(self, message, display: NavigationDisplay | None, *, now_ns: int, drive_id: int, speed: float) -> NavigationDisplay | None:
+    try:
+      if message is None or not message.enabled or message.startedMonoTime != drive_id:
+        self._hold.clear()
+        return display
+      step = None if display is None else {'display': display, 'distance': display.distance_m,
+                                           'remaining': display.remaining_distance_m, 'duration': display.remaining_seconds}
+      step, held = self._hold(str(message.status), (message.sessionId, message.revision, drive_id), step, now_ns, speed,
+                              int(message.frameMonoTime))
+      return replace(step['display'], distance_m=step['distance'], remaining_distance_m=step['remaining'],
+                     remaining_seconds=step['duration']) if held else display
+    except (AttributeError, TypeError, ValueError, OverflowError):
+      self._hold.clear()
+      return display
 
 
 def distance_text(meters: float, metric: bool) -> str:

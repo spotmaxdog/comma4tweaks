@@ -8,7 +8,7 @@ from openpilot.starpilot.ui.raylib import rl
 import pytest
 
 from openpilot.cereal import messaging
-from openpilot.starpilot.ui.navigation_state import NavigationDisplay, distance_text, navigation_display
+from openpilot.starpilot.ui.navigation_state import NavigationDisplay, NavigationHold, distance_text, navigation_display
 from openpilot.starpilot.ui.onroad_customization import NAV_CARD_SIZE
 from openpilot.starpilot.ui.onroad_navigation import ASSETS, MANIFEST, NavigationCard, arrival_time, icon_name
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, SpeedLimitObservation
@@ -540,3 +540,33 @@ def test_nav_indicator_joins_older_layouts_and_pop_out_validates():
   document['navPopout'] = 'tiny'
   with pytest.raises(ValueError, match='pop-out'):
     validate_document(document)
+
+
+def test_a_gps_gap_keeps_the_turn_card():
+  hold, clock = NavigationHold(), [NOW]
+
+  def show(status, *, speed=20., step_s=1., **fields):
+    clock[0] += int(step_s * 1e9)
+    nav = message()
+    nav.status, nav.frameMonoTime, nav.locationMonoTime = status, clock[0], clock[0]
+    for name, value in fields.items():
+      setattr(nav, name, value)
+    if status != 'guiding':
+      nav.instruction, nav.locationMonoTime = {}, 0
+    return hold(nav, navigation_display(nav, now_ns=clock[0], drive_id=DRIVE), now_ns=clock[0], drive_id=DRIVE, speed=speed)
+
+  assert show('waitingForLocation') is None
+  live = require_value(show('guiding'))
+  assert live.distance_m == 120.
+  held = [require_value(show('waitingForLocation')) for _ in range(5)]
+  assert [card.distance_m for card in held] == [100., 80., 60., 40., 20.]
+  assert held[0] == replace(live, distance_m=100., remaining_distance_m=4280., remaining_seconds=509.)
+  assert require_value(show('guiding')).distance_m == 120.  # the fix is back
+  for ends in ({'status': 'routing'}, {'status': 'waitingForLocation', 'enabled': False}, {'status': 'waitingForLocation', 'revision': 'x'},
+               {'status': 'waitingForLocation', 'startedMonoTime': 2}):
+    assert show('guiding') is not None and show(**ends) is None and show('waitingForLocation') is None
+  assert show('guiding') is not None and hold(None, None, now_ns=clock[0], drive_id=DRIVE, speed=0.) is None
+  assert show('waitingForLocation') is None
+  show('guiding')
+  gap = [show('waitingForLocation') for _ in range(23)]
+  assert gap[18] is not None and gap[-1] is None

@@ -396,7 +396,7 @@ def test_map_feed_uses_navigation_gps_choice_with_car_fallback(monkeypatch):
   sm.put("gpsLocationExternal", now - 100_000_000, latitude=36.3, bearingAccuracyDeg=200.0)
   fix = feed.read().fix
   assert require_value(fix).latitude == 36.3 and require_value(fix).bearing is None, "a receiver wins; an unusable heading is dropped"
-  nav = sm.ns(version=2, enabled=True, status="guiding", frameMonoTime=now, destinationName="Home",
+  nav = sm.ns(version=2, enabled=True, status="guiding", frameMonoTime=now, destinationName="Home", sessionId="s", revision="r", startedMonoTime=1,
               instruction=sm.ns(distanceMeters=120.0), route=[sm.ns(latitude=36.1, longitude=-115.1)])
   published = {"starpilotNavigation": sm.ns(navigation=nav)}
   class NavigationMaster(dict):
@@ -405,6 +405,42 @@ def test_map_feed_uses_navigation_gps_choice_with_car_fallback(monkeypatch):
   assert feed.read(navigation).route == ((36.1, -115.1),)
   nav.frameMonoTime = now - 3_000_000_001
   assert feed.read(navigation).route == (), "a stopped route publisher must not leave stale guidance"
+
+
+def test_a_gps_gap_keeps_the_route_line(monkeypatch):
+  from openpilot.starpilot.ui.onroad_map import MapFeed
+  clock = [50.0]
+  monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+  monkeypatch.setattr(time, 'monotonic_ns', lambda: int(clock[0] * 1e9))
+  acquisition = Mock(since=50.0)
+  acquisition.satellites.return_value = None
+  sm = FakeGpsMaster()
+  feed, master = MapFeed(sm, acquisition=acquisition), FakeGpsMaster()
+
+  def read(status, revision='r', **fields):
+    clock[0] += 1.0
+    now = int(clock[0] * 1e9)
+    points = [sm.ns(latitude=36.1, longitude=-115.1)]  # published in a gap as well, but for the web page
+    nav = sm.ns(**{**dict(version=2, enabled=True, status=status, frameMonoTime=now, startedMonoTime=1, sessionId='s', revision=revision,
+                          destinationName='Home', instruction=sm.ns(distanceMeters=120.0), route=points), **fields})
+    master.messages['starpilotNavigation'] = sm.ns(navigation=nav)
+    master.valid['starpilotNavigation'], master.logMonoTime['starpilotNavigation'] = True, now
+    return feed.read(master).route
+
+  line = ((36.1, -115.1),)
+  assert read('waitingForLocation') == ()  # nothing to hold yet
+  assert read('guiding') == line
+  assert [read('waitingForLocation') for _ in range(6)] == [line] * 6
+  assert read('guiding') == line
+  assert read('waitingForLocation', revision='other') == ()
+  for ends in ({'status': 'routing'}, {'status': 'noDestination'}, {'status': 'waitingForLocation', 'enabled': False}):
+    assert read('guiding') == line and read(**ends) == () and read('waitingForLocation') == ()
+  assert read('guiding') == line
+  held = [read('waitingForLocation') for _ in range(23)]
+  assert held[18] == line and held[-1] == ()
+  assert read('guiding') == line and read('waitingForLocation') == line
+  clock[0] += 3.5  # navigationd stopped
+  assert feed.read(master).route == ()
 
 
 def test_map_feed_waiting_tracks_satellites_and_keeps_navigation_requested(monkeypatch):
@@ -600,7 +636,8 @@ class FakeNavigationMaster(FakeGpsMaster):
     from openpilot.starpilot.navigation.wire import VERSION
     route = [ns(latitude=lat, longitude=lon) for lat, lon in points]
     self.messages["starpilotNavigation"] = ns(navigation=ns(version=VERSION, status=status, route=route,
-                                                           enabled=True, destinationName='Home', frameMonoTime=time.monotonic_ns(),
+                                                           enabled=True, sessionId='s', revision='r', startedMonoTime=1, destinationName='Home',
+                                                           frameMonoTime=time.monotonic_ns(),
                                                            instruction=ns(distanceMeters=120.0)))
     self.valid["starpilotNavigation"], self.logMonoTime["starpilotNavigation"] = True, stamp
 

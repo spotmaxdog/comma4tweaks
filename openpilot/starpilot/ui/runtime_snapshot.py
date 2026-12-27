@@ -64,7 +64,7 @@ from openpilot.starpilot.ui.onroad_light_stop_timer import DRIVE_GEARS, LightSto
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert, turn_notice
 from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
-from openpilot.starpilot.ui.navigation_state import navigation_display, official_navigation_display
+from openpilot.starpilot.ui.navigation_state import NavigationHold, navigation_display, official_navigation_display
 from openpilot.starpilot.ui.settings_state import Destination, DestinationAvailability, SettingsState
 from openpilot.starpilot.ui.shell import ShellMode, ShellSnapshot
 from openpilot.starpilot.ui.software_state import SoftwareRequest, SoftwareState
@@ -404,6 +404,7 @@ class RuntimeSnapshotAdapter:
     self._light_stop_timer = LightStopTimer()
     self._gap_meter = GapMeter()
     self._slow_note = SlowNote()
+    self._navigation_hold = NavigationHold()
     self._replay_stopped_history = False
     self._developer_metrics = DeveloperMetrics()
     self._developer_delay = None
@@ -612,7 +613,9 @@ class RuntimeSnapshotAdapter:
 
     from openpilot.starpilot.navigation.wire import navigation_state
     navigation = navigation_state(_message_at_age(sm, "starpilotNavigation", now_ns, after, 3_000_000_000)) if started else None
-    displayed_navigation = navigation_display(navigation, now_ns=now_ns, drive_id=drive_id)
+    displayed_navigation = self._navigation_hold(
+      navigation, navigation_display(navigation, now_ns=now_ns, drive_id=drive_id), now_ns=now_ns, drive_id=drive_id,
+      speed=(_display_speed(display_car.vEgo) or 0.) if display_car is not None else 0.)
     if displayed_navigation is None and started and self._navigation_enabled and drive_id > 0:
       instruction = _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000)
       if instruction is not None:

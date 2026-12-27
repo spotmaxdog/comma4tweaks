@@ -14,10 +14,12 @@ below are inert on every other car (the subclass then runs the pinned update() u
   any Bosch-A Honda with the radar on.
 - Stopped-lead shift (StoppedLeadShift): taken back while the lead brakes hard, same cars.
 - Set Speed Assist in bends (SET_SPEED_BEND_LAT): the lift stays on in moderate bends, same cars.
-- Highway following time (HighwayFollow): 1.0 s instead of 1.25 s with the aggressive personality, same cars.
+- Highway following time (HighwayFollow): shorter than each personality's own while steadily following, same cars.
 - Hard-braking radar lead (human_following.HardLeadPaths): any Bosch-A Honda with the radar on.
 - Camera model for Stock Brake Feel (camera_model): the model frame the pinned update() qualified for the lead paths, or None.
 """
+import math
+
 import numpy as np
 
 from opendbc.car.honda.set_speed import SAME_SPEED_TOL, set_speed_factor
@@ -154,11 +156,12 @@ SET_SPEED_BEND_LAT = [1.5, 2.0]  # m/s^2: the whole lift at the first, none at t
 
 
 # ---- BOSCH-A highway following time (any Bosch-A Honda with the radar on) ----
-# Owner 2026-12-27: 1.0 s behind the car ahead at highway speed with the aggressive personality (1.25 s, get_T_FOLLOW). Only in
-# steady following of radar leads: while one brakes or is being closed on, the personality's own time is used, so braking for it
-# starts where it did. HIGHWAY_FOLLOW_V keeps the distance (time * speed) growing with speed all through the blend.
-HIGHWAY_FOLLOW_S = 1.0
-HIGHWAY_FOLLOW_V = (45.0 * CV.MPH_TO_MS, 60.0 * CV.MPH_TO_MS)  # all of the personality's time below, HIGHWAY_FOLLOW_S above
+# Owner 2026-12-27: these times behind the car ahead at highway speed (get_T_FOLLOW has 1.25, 1.45 and 1.75 s). Only in steady
+# following of radar leads: while one brakes or is being closed on, the personality's own time comes back, HIGHWAY_FOLLOW_RESTORE.
+# HIGHWAY_FOLLOW_V: a narrower blend would make the distance (time * speed) shrink as the car speeds up.
+HIGHWAY_FOLLOW_S = {log.LongitudinalPersonality.aggressive: 0.8, log.LongitudinalPersonality.standard: 1.0,
+                    log.LongitudinalPersonality.relaxed: 1.2}
+HIGHWAY_FOLLOW_V = (35.0 * CV.MPH_TO_MS, 65.0 * CV.MPH_TO_MS)  # the personality's own time below, all of HIGHWAY_FOLLOW_S above
 HIGHWAY_FOLLOW_A_LEAD = (-0.6, -0.3)   # m/s^2, a lead's aLeadK: at or below the first it brakes, until above the second
 HIGHWAY_FOLLOW_CLOSING = (2.0, 1.0)    # m/s, at or above the first it is closed on, until below the second
 HIGHWAY_FOLLOW_CLEAR_S = 2.0           # s without either before the time shortens
@@ -184,12 +187,12 @@ class HighwayFollow:
     self.urgent = any(a <= HIGHWAY_FOLLOW_A_LEAD[off] or v_ego - v >= HIGHWAY_FOLLOW_CLOSING[off] for v, a in values)
     return not self.urgent
 
-  def update(self, radar_state, v_ego: float, base: float, eligible: bool) -> float | None:
+  def update(self, radar_state, v_ego: float, base: float, target: float, eligible: bool) -> float | None:
     leads = [lead for lead in (radar_state.leadOne, radar_state.leadTwo) if lead.present]
     steady = eligible and np.isfinite(v_ego) and self._steady(leads, float(v_ego))
     self.clear_s = min(self.clear_s + self.dt, HIGHWAY_FOLLOW_CLEAR_S) if steady else 0.0
     # the speed limit on the cut holds in every frame: slowing down gives the time back at once
-    most = float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (0.0, max(0.0, base - HIGHWAY_FOLLOW_S)))) if np.isfinite(v_ego) else 0.0
+    most = float(np.interp(v_ego, HIGHWAY_FOLLOW_V, (0.0, max(0.0, base - target)))) if np.isfinite(v_ego) else 0.0
     if not eligible:
       self.cut = 0.0
     elif not steady:
@@ -198,6 +201,11 @@ class HighwayFollow:
       self.cut += HIGHWAY_FOLLOW_SHORTEN * self.dt
     self.cut = min(self.cut, most)
     return base - self.cut if self.cut > 0.0 else None
+
+
+def follow_target(personality) -> float:
+  # == rather than a dict lookup: a message's enum value equals the number but does not hash like it
+  return next((seconds for who, seconds in HIGHWAY_FOLLOW_S.items() if personality == who), math.inf)
 
 
 def cruise_deadband_for(CP):
@@ -240,7 +248,7 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
       sm = self._frame_sm
       if self.highway_follow is not None and sm is not None:
         follow = self.highway_follow.update(radarstate, sm['carState'].vEgo, _upstream.get_T_FOLLOW(personality),
-                                            personality == log.LongitudinalPersonality.aggressive and sm['carControl'].longActive)
+                                            follow_target(personality), sm['carControl'].longActive)
         if follow is not None:
           lane_change = kwargs.get('follow_seconds')
           kwargs['follow_seconds'] = follow if lane_change is None else min(follow, lane_change)

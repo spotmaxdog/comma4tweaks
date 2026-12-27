@@ -13,9 +13,9 @@ FLAG = "/data/honda_hud_symbols"
 EACH_S = 3.0
 _L, _R, _N = ns.SIDE_LEFT, ns.SIDE_RIGHT, ns.SIDE_UNSPECIFIED
 _BOTH = ((_L, " L"), (_R, " R"))
-# signs that could stand for a gear (A, C-H) or for mpg (B): does the car's font have them? The letter tells which one stayed empty
-SIGNS = "\u2699\u26fd\u263c\u00a4\u25ce\u203b\u25cf*"
-_SIGNS = tuple((f"Sign {letter} {sign}", ns.EVENT_STRAIGHT, _N) for letter, sign in zip("ABCDEFGH", SIGNS, strict=True))
+# signs that could stand for a gear (A, D-I), mpg (B) or the battery (C): does the car's font have them? The letter tells which one stayed empty
+SIGNS = "\u2699\u26fd\u26a1\u263c\u00a4\u25ce\u203b\u25cf*"
+_SIGNS = tuple((f"Sign {letter} {sign}", ns.EVENT_STRAIGHT, _N) for letter, sign in zip("ABCDEFGHI", SIGNS, strict=True))
 SYMBOLS = (
   *_SIGNS,
   ("Straight", ns.EVENT_STRAIGHT, _N),

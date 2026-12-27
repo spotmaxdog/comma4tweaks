@@ -192,7 +192,7 @@ def drive(economy, start_s, seconds, per_s, speed=30.0, raw=0):
 
 
 def test_economy_from_the_fuel_counter():
-  assert drive(fuel.FuelEconomy(), 100.0, 8, 0) == 'EV'
+  assert drive(fuel.FuelEconomy(), 100.0, 8, 0) == '⚡'
   assert drive(fuel.FuelEconomy(), 100.0, 8, 17) in ('41⛽', '42⛽')  # 30 m/s, 1.7 mL/s
   assert drive(fuel.FuelEconomy(), 100.0, 8, 17, raw=65500) in ('41⛽', '42⛽')  # the counter goes over
   assert drive(fuel.FuelEconomy(), 100.0, 8, 1) == '99⛽'
@@ -251,6 +251,6 @@ def test_direct_drive_from_engine_and_road_speed(rpm, speed, locked):
 def test_every_text_fits_the_windshield_display():
   texts = [hs.OFF, hs.GAS, hs.STEERING_ONLY, hs.PAUSED, hs.STOPPED, hs.STOPPING, hs.SLOW_LEAD, hs.SLOWING, hs.CRUISING, hs.CLOSE + ' 0.5s']
   texts += [run(hs.DriveStatus(), 100.0, 3.0, locked=True, economy=economy, **lead)['road']
-            for economy in ('', 'EV', '99⛽') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
+            for economy in ('', '⚡', '99⛽') for lead in ({}, {'lead': 36.0}, {'lead': 85.0}, {'lead': 6.0, 'speed': 4.0})]
   assert all(0 < len(text) <= hs.WIDTH for text in texts), texts
   assert all(text.endswith('*') for text in texts[10:])

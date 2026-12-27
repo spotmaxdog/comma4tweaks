@@ -103,6 +103,16 @@ class TestForceStopAlert(unittest.TestCase):
       drive.sm['starpilotLongitudinalPlan'].forceStopHolding = True
       self.assertEqual(self.update(drive, cs).alert_text_1, 'Enhanced Stop')
 
+  def test_wheel_sensor_noise_at_rest_does_not_blink_the_alert(self):
+    drive, cs = fixture()
+    for speed in (0., .085, 0., .06):
+      cs.standstill, cs.vEgo = speed == 0., speed
+      drive.sm.frame += 1
+      self.assertEqual(self.update(drive, cs).alert_text_1, 'Enhanced Stop')
+    cs.standstill, cs.vEgo = False, .5
+    drive.sm.frame += 1
+    self.assertEqual(self.update(drive, cs).alert_text_1, '')
+
   def test_press_already_present_at_subscription_does_not_clear_hold(self):
     drive, cs = fixture()
     cs.buttonEvents = [{'type': 'resumeCruise', 'pressed': True}]

@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.starpilot.drive_state.standstill import looks_stopped
 from openpilot.starpilot.longitudinal.stop_resume import StopResume
 
 MAX_AGE_NS = 150_000_000
@@ -63,6 +64,6 @@ class HoldAlertState:
         return False
       if not plan.shouldStop or not sm['carControl'].longActive:
         return False
-      return bool(not self.released and cs.standstill and not cs.brakePressed)
+      return bool(not self.released and looks_stopped(cs) and not cs.brakePressed)
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
       return False

@@ -17,9 +17,11 @@ from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING a
 
 # The 2018 Accord's windshield display cut "Car 1.3s 27mpg*" to "Car 1.3s 27mp" (2026-12-27); its instrument panel shows two more.
 WIDTH = 13
-OFF, GAS, STEERING_ONLY, PAUSED = "Off", "Gas override", "LKAS", "Paused"  # short, so the mpg and gear sign fit after them
-STOPPED, STOPPING = "Stopped", "Stopping"
-SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "Close", "Car", "Cruising"
+OFF, GAS, STEERING_ONLY, PAUSED = "Off", "Gas override", "LKAS", "Paused"  # short, so the mpg, engine speed and gear sign fit after them
+STOPPED, STOPPING = "Stop", "Stopping"
+# Following, close behind and cruising say nothing in words (the seconds alone when following: "1.2s", "0.5s"; "42 2380*" on the
+# open road): the words took the room the owner wanted for the engine speed (2026-12-28).
+SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "", "", ""
 LOCKED = "*"  # the engine drives the wheels directly; plain until a gear sign is seen to work on the car (hud_symbols.py)
 UNLOCKED = "\u00a0"  # holds the sign's place so the mpg does not move; an ordinary space at the end may be trimmed off
 
@@ -100,7 +102,8 @@ class DriveStatus:
 
   def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
              lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
-             model_stop: float | None = None, gas: bool = False, economy: str = '', locked: bool = False) -> dict:
+             model_stop: float | None = None, gas: bool = False, economy: str = '', locked: bool = False,
+             rpm: float | None = None) -> dict:
     if lead is not None and math.isfinite(lead) and lead > 0.0:
       self._lead, self._lead_s = lead, now_s
     elif not 0.0 <= now_s - self._lead_s <= LEAD_LOST_S:
@@ -128,9 +131,20 @@ class DriveStatus:
     distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
     seconds = self._seconds(now_s, speed)
     lock = self._lock(now_s, locked)
-    shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
-    if self._text in (FOLLOWING, CRUISING, STEERING_ONLY, OFF) and (economy or self._locked):
-      shown += f' {economy}{lock}'  # Car 1.2s 42(pump)*, LKAS 42(pump)*, Off 42(pump)*
+    # The mpg, engine speed and gear sign sit in the same places on the car's 13 characters, so they do not move as the word before
+    # them changes: 4 for the state (1.2s, 0.5s, LKAS, Off, Stop; blank while cruising), mpg right-aligned in 2, engine speed
+    # right-aligned in 4, the gear sign. Non-breaking spaces hold every empty place and every gap: the car trims or collapses a plain
+    # one (owner, 2026-12-28).
+    if self._text in (FOLLOWING, CRUISING, STEERING_ONLY, OFF, STOPPED):
+      near = self._lead is not None and speed >= 1.0 and self._lead / speed < FOLLOWING_S  # following, close and cruising share the empty word
+      head = seconds.strip() if self._text == FOLLOWING and near and seconds else self._text
+      rpm_text = ''
+      if rpm is not None and math.isfinite(rpm) and rpm >= 0.0:
+        rpm_text = f"{min(int(round(rpm / 10.0)) * 10, 9990)}"
+      shown = UNLOCKED.join((head.ljust(4, UNLOCKED), economy.rjust(2, UNLOCKED), rpm_text.rjust(4, UNLOCKED) + lock))
+      # 1.2s 42 2380* | 0.5s 42 2380* | LKAS 42 2380* | Off  42 2380* | Stop    750* |      42 2380* (cruising)
+    else:
+      shown = self._text  # the note words: Slow for car, Slowing, Stopping, Gas override, Paused
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 
@@ -140,6 +154,13 @@ def direct_drive(car) -> bool:
     return lockup_state(float(car.deprecated.engineRpm), float(car.vEgo)) == 'locked'
   except (AttributeError, TypeError, ValueError):
     return False
+
+
+def engine_rpm(car) -> float | None:
+  try:
+    return float(car.deprecated.engineRpm)
+  except (AttributeError, TypeError, ValueError):
+    return None
 
 
 class DriveReader:
@@ -192,6 +213,6 @@ class DriveReader:
                               force_stop=bool(fresh['starpilotLongitudinalPlan'] and (stop.forceStopBraking or stop.forceStopHolding)),
                               model_end=float(path[-1]) if len(path) else None,
                               model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed),
-                              economy=self._economy(now_ns / 1e9, car, metric), locked=direct_drive(car))
+                              economy=self._economy(now_ns / 1e9, car, metric), locked=direct_drive(car), rpm=engine_rpm(car))
     snap['road'] = self.traffic.update(now_ns / 1e9, selected(sm['selfdriveState']), snap['road'])
     return {**snap, 'metric': metric, 'display': lead_display(snap['distance'], metric)}

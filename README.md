@@ -6,6 +6,44 @@ This repository is the public backup of one owner's custom openpilot branches. I
 
 ---
 
+## TL;DR — how this changes openpilot
+
+A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A radar harness, openpilot longitudinal), on top of Biscuit-Labs' StarPilot-based openpilot. Newest branch: **`accord-downhill-taps`** (the main line is `next-20261228`). Compared with upstream openpilot, the owner's branches change it like this:
+
+**Driving — gas, brakes and following (Accord Hybrid on the Bosch-A harness)**
+
+- **Drive with Load** — holds a steady, efficient gas in a speed band and glides at zero torque instead of hunting the set speed; learns the hybrid's lockup load; off until the flag file `/data/honda_drive_with_load` exists.
+- **Steady throttle behind a radar lead** — one slow gas instead of pulsing between coast and push; a slowing lead cuts the gas; no push after a hold releases.
+- **Calmer following** — chosen gaps 0.9 / 1.2 / 1.5 s at highway speed; coast first for a far, slower car; the chosen gap wins over the model's mild request.
+- **Coast instead of a light brake** — a brake request the brakes can't give softly becomes a zero-torque coast; one short brake dip during a lane change on an empty road.
+- **Downhill brake taps become a coast; shallow brakes ramp in** (the newest commit) — a brake request needs a real decel plan; −0.40 to −1.05 m/s² ramps in like the regen paddle.
+- **Stop safety** — stops about 5 m behind a stopped lead; an 8 s standstill auto-resume window; creep braking so the hybrid doesn't crawl into the car ahead; queue move-up keeps the stop line; a stop latch.
+- **Hard-braking lead fixes** — uses the nearer of the model's and the radar's forecast; plans from the real speed while braking; brake-onset relief fades behind an urgent lead; an emergency brake builds at 10 m/s³ at most when there is time to spare.
+- **Traffic personality** — a fourth distance-button personality: shorter low-speed gap, gap filling, quicker gas.
+- **Set speed matches the dash** — the Accord's wheel speed reads ~2.5 % high, so the selected speed is scaled (tuned to the owner's tires).
+- **Cruise dead zone** — the planner asks for nothing inside the speed band (in both the StarPilot and upstream planners).
+
+**Display and alerts**
+
+- **Acceleration bar** (green up, red down, cyan for zero-torque glide), **confidence as a 0–100 number**, unitless distances and brighter camera video — on the comma screen and the Android Auto screen.
+- **Stoplight timer**, **gap meter**, **"why the car is slowing" notes**, lead/stop numbers above the lead line.
+- **Head-up display** shows openpilot's status, seconds behind the lead, instantaneous mpg, engine rpm and a lockup sign instead of the route (fitted to 13 characters).
+- **Driver monitoring alerts 3× slower**, with an attentiveness score.
+- **Turn card and route line held through short GPS gaps**; standstill flicker fixes; the C4 settings screen stays open while parked.
+
+**StarPort (Android Auto projection)**
+
+- **Honda Accord head-unit fixes** — phone-style setup, focus re-requests, soft USB replug, phone Class of Device, "Waiting for the car to show Android Auto" status, transport at nice 10.
+- **Car-screen menu** for destination entry and settings; radar dots on the projected map; navigation field and GPS-gap fixes.
+
+**Tooling**
+
+- Parked HUD symbol test, hybrid CAN analysis tools, intersection log, hill-preview daemon (grade ahead from a ground map), declutch learning.
+
+Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small subset of the fixes, and other cars behave like upstream. The changes are pure Python plus tests — nothing in safety or firmware — and many features are marked *simulated only*; the newest branch has not been driven yet.
+
+---
+
 ## Read this first
 
 - **What this is.** Eighteen branches of custom work on top of [`Biscuit-Labs/openpilot`](https://github.com/Biscuit-Labs/openpilot) (branch `Honda-ATM-Testing`). Almost all of it is tuning for one car: a 2018–22 Honda Accord Hybrid on the classic Bosch-A radar harness with openpilot longitudinal control. Most of the tuning is gated in code to that car; a smaller set applies to any verified Bosch-A Honda with radar and openpilot longitudinal (see [Car gate](#car-gate--who-each-feature-applies-to)). Everything else — other brands, Bosch radarless, CAN-FD, Nidec — behaves like the upstream branch.

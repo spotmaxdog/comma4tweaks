@@ -8,22 +8,16 @@ from __future__ import annotations
 import math
 import time
 
-from opendbc.car.honda.bosch_dwl import lockup_state
 from openpilot.starpilot.longitudinal.traffic_personality import selected
-from openpilot.starpilot.system.starport.fuel import FuelEconomy, FuelReader
 from openpilot.starpilot.system.starport.hud_symbols import SymbolTest
 from openpilot.starpilot.system.starport.nav_status import UNIT_FEET, UNIT_METERS
 from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING as SLOWING_AT, SlowNote, slow_reason
 
 # The 2018 Accord's windshield display cut "Car 1.3s 27mpg*" to "Car 1.3s 27mp" (2026-12-27); its instrument panel shows two more.
 WIDTH = 13
-OFF, GAS, STEERING_ONLY, PAUSED = "Off", "Gas override", "LKAS", "Paused"  # short, so the mpg, engine speed and gear sign fit after them
-STOPPED, STOPPING = "Stop", "Stopping"
-# Following, close behind and cruising say nothing in words (the seconds alone when following: "1.2s", "0.5s"; "42 2380*" on the
-# open road): the words took the room the owner wanted for the engine speed (2026-12-28).
-SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "", "", ""
-LOCKED = "*"  # the engine drives the wheels directly; plain until a gear sign is seen to work on the car (hud_symbols.py)
-UNLOCKED = "\u00a0"  # holds the sign's place so the mpg does not move; an ordinary space at the end may be trimmed off
+OFF, GAS, STEERING_ONLY, PAUSED = "Off", "Gas override", "LKAS", "Paused"
+STOPPED, STOPPING = "Stopped", "Stopping"
+SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "Close", "Car", "Cruising"
 
 FRESH_S = 1.0          # older than this: nothing is sent, rather than something old
 LEAD_LOST_S = 0.75     # a lead can drop out for a moment
@@ -35,7 +29,6 @@ GAP_EVERY_S = 1.0      # the seconds after "Car" change at most this often: the 
 GAP_STEP = 0.08        # and not back and forth between two tenths
 CLOSE_FROM = 9.0       # m/s; in slow traffic seconds say nothing
 STOP_AHEAD = 1.0       # m/s: the model sees the car this slow at the end of its 10 s path
-LOCK_SETTLE_S = 0.5    # a change of the lock has to last this long to show
 AT_ONCE = (OFF, GAS, STEERING_ONLY, PAUSED, STOPPED, STOPPING)
 
 
@@ -70,8 +63,6 @@ class DriveStatus:
     self._wanted_s = self._shown_s = 0.0
     self._gap: float | None = None
     self._gap_s = -math.inf
-    self._locked = False
-    self._lock_s: float | None = None  # since when it differs from what is shown
 
   def _following(self, now_s: float, lead: float | None, speed: float) -> str:
     if lead is None:
@@ -91,19 +82,9 @@ class DriveStatus:
       self._gap, self._gap_s = round(gap, 1), now_s
     return f" {self._gap:.1f}s"
 
-  def _lock(self, now_s: float, locked: bool) -> str:
-    if locked == self._locked:
-      self._lock_s = None
-    elif self._lock_s is None or now_s < self._lock_s:
-      self._lock_s = now_s
-    elif now_s - self._lock_s >= LOCK_SETTLE_S:
-      self._locked, self._lock_s = locked, None
-    return LOCKED if self._locked else UNLOCKED
-
   def update(self, now_s: float, *, speed: float, standstill: bool, lead: float | None, enabled: bool, long_active: bool,
              lat_active: bool, a_target: float | None, should_stop: bool, source: str, force_stop: bool, model_end: float | None = None,
-             model_stop: float | None = None, gas: bool = False, economy: str = '', locked: bool = False,
-             rpm: float | None = None) -> dict:
+             model_stop: float | None = None, gas: bool = False) -> dict:
     if lead is not None and math.isfinite(lead) and lead > 0.0:
       self._lead, self._lead_s = lead, now_s
     elif not 0.0 <= now_s - self._lead_s <= LEAD_LOST_S:
@@ -130,36 +111,8 @@ class DriveStatus:
     # Without a car ahead, a stop shows how far off the model puts it.
     distance = self._lead or (model_stop if self._text == STOPPING and model_end is not None and model_end < STOP_AHEAD else None)
     seconds = self._seconds(now_s, speed)
-    lock = self._lock(now_s, locked)
-    # The mpg, engine speed and gear sign sit in the same places on the car's 13 characters, so they do not move as the word before
-    # them changes: 4 for the state (1.2s, 0.5s, LKAS, Off, Stop; blank while cruising), a space, mpg right-aligned in 2, a space,
-    # engine speed right-aligned in 4, the gear sign. A non-breaking space holds every empty place: the car trims a plain one.
-    if self._text in (FOLLOWING, CRUISING, STEERING_ONLY, OFF, STOPPED):
-      near = self._lead is not None and speed >= 1.0 and self._lead / speed < FOLLOWING_S  # following, close and cruising share the empty word
-      head = seconds.strip() if self._text == FOLLOWING and near and seconds else self._text
-      rpm_text = ''
-      if rpm is not None and math.isfinite(rpm) and rpm >= 0.0:
-        rpm_text = f"{min(int(round(rpm / 10.0)) * 10, 9990)}"
-      shown = head.ljust(4, UNLOCKED) + f' {economy.rjust(2, UNLOCKED)} {rpm_text.rjust(4, UNLOCKED)}{lock}'
-      # 1.2s 42 2380* | 0.5s 42 2380* | LKAS 42 2380* | Off  42 2380* | Stop    750* |      42 2380* (cruising)
-    else:
-      shown = self._text  # the note words: Slow for car, Slowing, Stopping, Gas override, Paused
+    shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
-
-
-def direct_drive(car) -> bool:
-  """The Accord hybrid's lockup clutch is closed: engine speed in a fixed ratio to road speed (96 % of the highway time on 2026-12-27)."""
-  try:
-    return lockup_state(float(car.deprecated.engineRpm), float(car.vEgo)) == 'locked'
-  except (AttributeError, TypeError, ValueError):
-    return False
-
-
-def engine_rpm(car) -> float | None:
-  try:
-    return float(car.deprecated.engineRpm)
-  except (AttributeError, TypeError, ValueError):
-    return None
 
 
 class DriveReader:
@@ -169,20 +122,7 @@ class DriveReader:
   def __init__(self, sm=None, params=None):
     self.sm, self.params, self.status = sm, params, DriveStatus()
     self.symbols = SymbolTest()
-    self.fuel, self.economy = FuelReader(), FuelEconomy()
     self.traffic = TrafficNote()
-
-  def _economy(self, now_s: float, car, metric: bool) -> str:
-    if metric:
-      return ''
-    speed = float(car.vEgoCluster)  # vEgo reads 2.5 % high on the Accord, the dash does not
-    try:
-      found = self.fuel(now_s)
-    except Exception:  # the rest of the line does not depend on it
-      return ''
-    if found is not None:
-      self.economy.add(*found, speed)
-    return self.economy.text(now_s, speed)
 
   def __call__(self) -> dict | None:
     if self.sm is None:
@@ -211,7 +151,6 @@ class DriveReader:
                               source=str(plan.longitudinalPlanSource),
                               force_stop=bool(fresh['starpilotLongitudinalPlan'] and (stop.forceStopBraking or stop.forceStopHolding)),
                               model_end=float(path[-1]) if len(path) else None,
-                              model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed),
-                              economy=self._economy(now_ns / 1e9, car, metric), locked=direct_drive(car), rpm=engine_rpm(car))
+                              model_stop=float(ahead[-1]) if len(ahead) else None, gas=bool(car.gasPressed))
     snap['road'] = self.traffic.update(now_ns / 1e9, selected(sm['selfdriveState']), snap['road'])
     return {**snap, 'metric': metric, 'display': lead_display(snap['distance'], metric)}

@@ -241,6 +241,9 @@ class OnroadState:
   accel_command: float | None = None  # m/s^2 openpilot commands (carControl.actuators.accel); None when unavailable
   accel_output: float | None = None  # m/s^2 actually sent (carOutput.actuatorsOutput.accel); None when unavailable
   accel_glide: bool = False  # Honda Bosch-A only: zero-torque coast (no gas, no brake request)
+  engine_rpm: float | None = None  # carState.deprecated.engineRpm; None when unavailable
+  engine_lock: str = "unknown"  # lockup_state(): locked, kickdown, off, unknown
+  engine_mpg: str = ""  # instantaneous mpg ("42", "⚡" on the battery) or "" when unknown
   accel_source_available: bool = False  # accel_command is fresh and valid
   customization: dict = field(default_factory=default_document)
   wheel_acceleration: float | None = None

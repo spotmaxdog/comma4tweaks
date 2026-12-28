@@ -14,6 +14,7 @@ SWITCHES = (('leadIndicator', 'Lead Indicator'), ('leadInfo', 'Lead Info'), ('bl
             ('clock24Hour', '24-hour clock'))
 WIDGETS = (('nav_map', 'Map'), ('nav_card', 'Turn-by-turn'), ('nav_home', 'Home button'), ('nav_work', 'Work button'), ('bookmark', 'Bookmark button'),
            ('now_playing', 'Now playing'), ('stopped_timer', 'Stopped timer'), ('clock', 'Clock'), ('weather', 'Weather'),
+           ('engine_info', 'Engine'),
            ('driving_mode_descriptions', 'Driving mode'), ('driver_monitor', 'Driver monitoring'), ('steering_wheel', 'Steering wheel'), ('network_signal', 'Connections'))
 WIDGET = 'widget:'
 

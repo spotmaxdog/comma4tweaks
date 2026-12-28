@@ -21,7 +21,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
 from openpilot.starpilot.ui import clip
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, ENGINE_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -38,6 +38,7 @@ from openpilot.starpilot.ui import horizon
 from openpilot.starpilot.ui.onroad_corner import CornerHintCache, render_corner_hint
 from openpilot.starpilot.ui.onroad_large_widgets import CurrentSpeedHud, UnifiedSpeedWidget, SteeringWheelWidget
 from openpilot.starpilot.ui.onroad_widget_style import draw_top_scrim
+from openpilot.starpilot.ui.onroad_engine_info import render_engine_info
 from openpilot.starpilot.ui.onroad_cem_gauge import AetherGauge
 from openpilot.starpilot.ui.live_developer_sidebar import render_sidebar as render_live_sidebar
 from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
@@ -388,6 +389,12 @@ class OnroadView:
     self.fonts.draw(text, role, size, x + offset_px, y + offset_px, rl.Color(0, 0, 0, min(color.a, 170)))
     self.fonts.draw(text, role, size, x, y, color)
 
+  def _engine_info(self, state: OnroadState, center_shift: float = 0) -> None:
+    if (not placement(state.customization, self.fonts.profile, ENGINE_WIDGET)['enabled'] or
+        state.alert.size != AlertSize.NONE or state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
+      return
+    render_engine_info(self.fonts, state, center_shift)
+
   def _weather(self, state: OnroadState, center_shift: float = 0) -> None:
     if (not placement(state.customization, self.fonts.profile, 'weather')['enabled'] or
         state.alert.size != AlertSize.NONE or state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera):
@@ -478,6 +485,7 @@ class OnroadView:
     submit(MODE_WIDGET, lambda: self._driving_mode(state, (width - 1860) / 2 if large else 0))
     submit(CLOCK_WIDGET, lambda: self._clock(state, (width - 1860) / 2 if large else 0))
     submit("weather", lambda: self._weather(state, (width - 1860) / 2 if large else 0))
+    submit(ENGINE_WIDGET, lambda: self._engine_info(state, (width - 1860) / 2 if large else 0))
     if state.alert.size != AlertSize.FULL:
       submit("rear_fog", lambda: render_rear_fog(state, profile))
     pending = manual_slc_confirmation(self.fonts.profile, state)

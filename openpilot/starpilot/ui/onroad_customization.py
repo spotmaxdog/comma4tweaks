@@ -210,6 +210,13 @@ for _profile, _geometry in {"large": (280, 100, 640, 540), "compact": (112, 48, 
   _weather_widget["note"] = "Outside temperature and conditions. Weather by Open-Meteo.com; requires internet and a GPS fix."
   PROFILES[_profile]["widgets"][WEATHER_WIDGET] = _weather_widget
 
+ENGINE_WIDGET = "engine_info"
+for _profile, _geometry in {"large": (340, 116, 640, 660), "compact": (150, 50, 180, 120)}.items():
+  _engine_widget = _widget("Engine", ENGINE_WIDGET, *_geometry)
+  _engine_widget["default"]["enabled"] = True  # the owner asked for it on the Android Auto screen (2026-12-28)
+  _engine_widget["note"] = "Engine speed, instantaneous mpg and the lockup clutch. Display only."
+  PROFILES[_profile]["widgets"][ENGINE_WIDGET] = _engine_widget
+
 NAV_CARD_WIDGET, NAV_MAP_WIDGET = "nav_card", "nav_map"
 NAV_CARD_SIZE = (560, 255)  # sized for 3X glance legibility; grows up so its bottom edge stays put
 MAP_MIN_SIZE = (280, 200)
@@ -330,7 +337,7 @@ for _key, _widget_data in PROFILES["large"]["widgets"].items():
   _widget_data["bounds"] = {**_base, "x": _base["x"] - ANCHOR_SHIFT.get(_key, 0) * SIDEBAR_EXTRA, "width": _base["width"] + SIDEBAR_EXTRA}
   _widget_data["expandable"] = True
 # Older documents retain every saved placement and gain this independent widget.
-OPTIONAL_WIDGETS = frozenset({WEATHER_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
+OPTIONAL_WIDGETS = frozenset({WEATHER_WIDGET, ENGINE_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
                               NAV_CARD_WIDGET, NAV_CHIP_WIDGET, NAV_MAP_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog"})
 
 # The torque arc grows when the developer sidebar closes; protect both road widths.
@@ -357,6 +364,7 @@ WIDGET_COLORS = {
     MODE_WIDGET: {"text": "#FFFFFFFF"},
     CLOCK_WIDGET: {"text": "#FFFFFFFF"},
     WEATHER_WIDGET: {"cardFill": "#0F0D17CC", "cardBorder": "#C7AEF744", "text": "#F5F2FCFF"},
+    ENGINE_WIDGET: {"cardFill": "#0F0D17CC", "cardBorder": "#C7AEF744", "text": "#F5F2FCFF"},
     CEM_GAUGE_WIDGET: {},
     UNIDEN_WIDGET: {"cardFill": "#10191FFF", "cardBorder": "#9D72FFFF", "text": None},
     "current_speed": {"text": None},
@@ -369,6 +377,7 @@ WIDGET_COLORS = {
     MODE_WIDGET: {"text": "#FFFFFFFF"},
     CLOCK_WIDGET: {"text": "#FFFFFFFF"},
     WEATHER_WIDGET: {"cardFill": "#0F0D17CC", "cardBorder": "#C7AEF744", "text": "#F5F2FCFF"},
+    ENGINE_WIDGET: {"cardFill": "#0F0D17CC", "cardBorder": "#C7AEF744", "text": "#F5F2FCFF"},
     "max_speed": {"text": None},
     "driver_monitor": _FRAME_COLORS,
     "model_confidence": _FRAME_COLORS,
@@ -396,10 +405,10 @@ def _fit_legacy_signal(placement: dict, bounds: Bounds) -> None:
 DEFAULT_WIDGET_ORDER = {
   "large": (NAV_MAP_WIDGET, "cruise_limits", CEM_GAUGE_WIDGET, "current_speed",
             "steering_wheel", "torque_bar", "following_distance", "driver_monitor", MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET,
-            STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog", "pip_left", "pip_right"),
+            ENGINE_WIDGET, STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog", "pip_left", "pip_right"),
   "compact": ("speed_limit", "max_speed", "steering_wheel", "torque_bar",
               "driver_monitor", *RAIL_WIDGETS, MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET,
-              STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, NAV_CHIP_WIDGET, "rear_fog", "pip_left"),
+              ENGINE_WIDGET, STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, NAV_CHIP_WIDGET, "rear_fog", "pip_left"),
 }
 
 

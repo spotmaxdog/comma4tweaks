@@ -54,6 +54,8 @@ from openpilot.starpilot.ui.home_state import DriveStatsData, HomeMode, HomeStat
 from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
 from openpilot.starpilot.ui.onroad_state import conditional_lead_from_message, accel_value, accel_source_ok, honda_glide
 from openpilot.starpilot.longitudinal.cruise_deadband import accord_bosch_a
+from openpilot.starpilot.system.starport.fuel import FuelEconomy, FuelReader
+from opendbc.car.honda.bosch_dwl import lockup_state
 from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, ObservationKind, OnroadAlert,
                                                 OnroadState, SpeedLimitObservation, is_personality_notice, speed_limit_from_message)
 from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjusted_limit_mps, displayed_limit_mps,
@@ -403,6 +405,7 @@ class RuntimeSnapshotAdapter:
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
     self._turn_notice = None
+    self._fuel, self._economy = FuelReader(), FuelEconomy()  # engine widget: instantaneous mpg off the CAN socket
     self._stopped_timer = StoppedTimer()
     self._light_stop_timer = LightStopTimer()
     self._gap_meter = GapMeter()
@@ -636,6 +639,25 @@ class RuntimeSnapshotAdapter:
       raw_speed = None if display_car is None else _display_speed(display_car.vEgo)
     display_car_valid = bool(display_car is not None and getattr(display_car, "canValid", False) and
                              not getattr(display_car, "canTimeout", True))
+    engine_rpm, engine_lock, engine_mpg = None, "unknown", ""
+    if display_car_valid:
+      try:
+        rpm_value = getattr(display_car.deprecated, "engineRpm", None)
+        engine_rpm = float(rpm_value) if rpm_value is not None else None
+      except (AttributeError, TypeError, ValueError):
+        engine_rpm = None
+      if engine_rpm is not None and math.isfinite(engine_rpm):
+        engine_lock = lockup_state(engine_rpm, float(display_car.vEgo))
+      else:
+        engine_rpm = None
+      speed_cluster = float(display_car.vEgoCluster)  # vEgo reads 2.5 % high on the Accord, the dash does not
+      try:
+        found = self._fuel(now_ns / 1e9)
+        if found is not None:
+          self._economy.add(*found, speed_cluster)
+        engine_mpg = self._economy.text(now_ns / 1e9, speed_cluster)
+      except Exception:  # the rest of the screen does not depend on the fuel counter
+        engine_mpg = ""
     timer_car_fresh = False
     timer_standstill = False
     timer_reverse = False
@@ -1099,6 +1121,7 @@ class RuntimeSnapshotAdapter:
                          torque_source_available=torque.utilization is not None,
                          torque_is_demand=torque.source == "lateral_acceleration_demand",
                          torque_drive_frame=after if started else None, drive_frame=after if started else None, observed_ns=now_ns,
+                         engine_rpm=engine_rpm, engine_lock=engine_lock, engine_mpg=engine_mpg,
                          wheel_acceleration=observe_wheel_acceleration(display_car),
                          brake_lights=display_car_valid and getattr(drive_mode_source, 'brakeLights', False) is True,
                          wheel_rotation=observe_wheel_rotation(display_car),

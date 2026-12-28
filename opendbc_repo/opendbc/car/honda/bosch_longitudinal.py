@@ -68,6 +68,28 @@ BOSCH_BRAKE_FORCE_RELEASE = -0.02
 # Stopping still forces the request on, and a long-control drop still clears it, exactly as before.
 # Runs on every car with the Bosch-A radar harness (bosch_a_harness), owner 2026-10-24: the CR-V 5G is static only.
 BOSCH_A_BRAKE_FORCE_ON = -0.20
+# Accord only (measured on the car 2026-12-28: r48 segs 9-18, 28-29 and r45 raw CAN). With BRAKE_REQUEST=1 the car regens at a fixed
+# coast floor (0x130 -154 Nm, 0.44 m/s^2 own decel, the same as the gas sentinel -30000 gives with no brake bit) for every
+# ACCEL_COMMAND from +0.1 down to about -0.40. The r48 downhill brake taps latched this request on plans of -0.008..+0.03 that the
+# hill term alone pushed under the force threshold; the brake bit changed nothing the sentinel coast was not already giving, and it
+# added the BRAKE_LIGHTS bit, the 1.5 s hold and the release gas ramp. So the plan must ask for at least this much deceleration to
+# start a brake request: a plan closer to zero coasts on the sentinel instead (the force under the lookup floor already sends it).
+# Once on, the edge keeps its rules: the hold, the escape and the release (accel <= 0) are unchanged. Other cars keep accel <= 0.
+BOSCH_A_BRAKE_PLAN_MIN = 0.02  # m/s^2
+# Regen-paddle rolloff for a shallow brake request (Accord, measured on the same logs). The paddle's steady decel is a staircase of
+# small steps: stage 0/1 = 0.42-0.45 m/s^2 (the coast floor the gas sentinel gives with no brake bit), stage 2 = 0.59, stage 3 =
+# 0.82, stage 4 = 0.95; each pull adds 0.16-0.23 m/s^2. The car is not a slower actuator (a paddle step and a brake step both settle
+# in 0.3-0.5 s; the brake's torque step has tau ~0.09 s and about 9 % overshoot at 38-40 mph): the owner reads decel generated this
+# way as smooth up to the fourth step, so the controller gives the same deceleration path without the steps. Below about -0.40 the
+# brake command tracks ACCEL_COMMAND about 1:1: -0.6 / -0.85 / -1.05 gave stage 2 / 3 / 4 (0.57-0.61 / 0.83-0.84 / 0.90-0.92 own
+# decel at 32-39 mph). So a shallow brake request comes on as the paddle does: the brake bit turns on at the floor (-0.45, no step:
+# the sentinel coast is already at that regen) and ACCEL_COMMAND ramps smoothly down to the request. Only the commanded accel moves;
+# the brake edge and the gas do not see it.
+BOSCH_A_PADDLE_FLOOR = -0.45       # m/s^2; where the ramp starts: just past the floor edge, about the sentinel coast the car is at
+BOSCH_A_PADDLE_RATE = 0.6          # m/s^2 per s; from the floor to the paddle's deepest stage (-1.05) in 1.0 s
+BOSCH_A_PADDLE_DEEPEST = -1.05     # m/s^2; the paddle's deepest stage (stage 4, 0.95-1.0): deeper requests are sent in full at once
+BOSCH_A_PADDLE_SHALLOWEST = -0.40  # m/s^2; at or above this the car gives only the coast floor whatever the command: no ramp
+BOSCH_A_PADDLE_MIN_V = 3.0         # m/s; below about 7 mph regen fades and the car blends friction: stock onset
 BOSCH_A_BRAKE_MIN_HOLD_S = 1.5
 BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
@@ -236,8 +258,11 @@ def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: 
 
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
-  def __init__(self, dt: float):
+  def __init__(self, dt: float, plan_min: float = 0.0):
     self.dt = dt
+    # plan_min: m/s^2 the plan must ask for as decel before a brake request starts (the Accord, BOSCH_A_BRAKE_PLAN_MIN);
+    # 0.0 = the stock rule, accel <= 0.0
+    self.plan_min = float(plan_min)
     self.reset()
 
   def reset(self):
@@ -276,7 +301,9 @@ class BoschABrakeEdge:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
       self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release)
     else:
-      self.braking = accel <= 0.0 and gas_pedal_force < brake_on
+      # a request starts only when the plan asks for plan_min of decel (0.0: any non-positive request); once on, the hold and
+      # the release below are unchanged
+      self.braking = accel <= -self.plan_min and gas_pedal_force < brake_on
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -301,6 +328,43 @@ class BoschABrakeEdge:
       return gas
     self.limited = True
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
+
+
+class ShallowBrakeRamp:
+  """The regen paddle's gentle rolloff for a shallow brake request (Accord, BOSCH_A_PADDLE_*): ACCEL_COMMAND starts at the coast
+  floor and ramps smoothly down to the request at BOSCH_A_PADDLE_RATE, the paddle's deceleration path without its steps. Never
+  harder than the request (an easing request is followed at once) and never softer. A request deeper than BOSCH_A_PADDLE_DEEPEST,
+  or one while stopping, behind a hard-braking lead, below BOSCH_A_PADDLE_MIN_V or already braking when the ramp was not running,
+  is left to the stock path and sent in full at once."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.active = False
+    self.level = 0.0  # the commanded accel being sent while the ramp runs, m/s^2
+
+  def update(self, accel: float, braking: bool, was_braking: bool, stopping: bool, hard: bool, v_ego: float,
+             soft_start: bool = False) -> float:
+    """accel: the request this tick (m/s^2, after the onset relief and the lead first-touch ramp); braking: the brake edge's
+    decision this tick; was_braking: last tick's; hard: behind a hard-braking lead; soft_start: the lead first-touch ramp owns
+    this onset. Returns the accel to command."""
+    if not braking:
+      self.reset()
+      return accel
+    if not self.active:
+      if was_braking or soft_start or stopping or hard or v_ego < BOSCH_A_PADDLE_MIN_V or not (BOSCH_A_PADDLE_DEEPEST < accel < BOSCH_A_PADDLE_SHALLOWEST):
+        return accel
+      self.active, self.level = True, max(accel, BOSCH_A_PADDLE_FLOOR)  # the floor first; a request above it starts at the request
+      return self.level
+    if stopping or hard or v_ego < BOSCH_A_PADDLE_MIN_V or accel <= BOSCH_A_PADDLE_DEEPEST:
+      self.reset()  # urgent, deeper than the paddle or low speed: in full at once
+      return accel
+    if accel >= self.level:
+      self.level = accel  # easing request: follow it at once, never harder than the request
+    else:
+      self.level = max(accel, self.level - BOSCH_A_PADDLE_RATE * self.dt)
+    return self.level
 
 
 # Civic creep gas trim (2026-12-22, ported from bob-unify-car): at 1.5-9 m/s a small request gets more than it asks for. One Civic in stop
@@ -422,7 +486,11 @@ class BoschLongitudinal:
     # The closing radar lead (or None), handed in with the plan source below; it fades the onset relief out (LeadReliefFade)
     self.lead_brake: LeadBrake | None = None
     self.lead_relief_fade = LeadReliefFade(2 * DT_CTRL)
-    self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
+    # the 10th-gen Accord on the Bosch-A harness (the same car gate as Drive with Load): the brake floor and the paddle
+    # rolloff are measured on it
+    accord_bosch = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD)
+    self.brake_edge = BoschABrakeEdge(2 * DT_CTRL, plan_min=BOSCH_A_BRAKE_PLAN_MIN if accord_bosch else 0.0) if bosch_a else None
+    self.paddle_ramp = ShallowBrakeRamp(2 * DT_CTRL) if accord_bosch else None
     # the Accord keeps its extra brake down to a crawl (bosch_low_speed_brake.V_HOLD_MIN); every other car as before
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL, hold_to_crawl=cp.carFingerprint == CAR.HONDA_ACCORD) if bosch_a else None
     # Accord hybrid creep feedforward (CREEP_FF_*); creep_ff is the extra brake it added this frame (<= 0)
@@ -920,6 +988,9 @@ class BoschLongitudinal:
     if self.bosch_braking:
       self.hold_release = False
     self._update_lead_soft_start(was_braking, stopping)
+    if self.paddle_ramp is not None:
+      self.accel = self.paddle_ramp.update(self.accel, self.bosch_braking, was_braking, stopping, self.lead_hard, CS.out.vEgo,
+                                           soft_start=self.lead_soft_s is not None)
     if self.creep_ff_enabled and self.brake_edge is not None:
       self._limit_creep_ff_edge(gas_pedal_force - self.creep_ff, target, stopping, was_braking)
     if held_gas is not None and brakes_allowed and not self.bosch_braking:

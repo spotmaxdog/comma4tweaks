@@ -278,7 +278,7 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
   # inlines that path).
   import numpy as np
   from opendbc.car import DT_CTRL
-  from opendbc.car.honda.bosch_longitudinal import (BoschABrakeEdge, get_honda_bosch_wind_brake_mps2)
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_PLAN_MIN, BoschABrakeEdge, ShallowBrakeRamp, get_honda_bosch_wind_brake_mps2)
   from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation
   from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 
@@ -291,7 +291,10 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
       self.bosch_wind_factor_before_gasmax = 1.0
       self.bosch_last_gas = 0.0
       self.accel = 0.0
-      self.brake_edge = BoschABrakeEdge(2 * DT_CTRL)
+      # the Accord's brake edge and paddle rolloff of 2026-12-28 (BOSCH_A_BRAKE_PLAN_MIN, ShallowBrakeRamp)
+      self.brake_edge = BoschABrakeEdge(2 * DT_CTRL, plan_min=BOSCH_A_BRAKE_PLAN_MIN)
+      self.paddle_ramp = ShallowBrakeRamp(2 * DT_CTRL)
+      self.braking = False
       # the Accord's own calibration (brake_onset.BRAKE_ONSET_CALIB, owner 2026-12-18); the rest of the path is the pinned reference
       gain, tau, cap = BRAKE_ONSET_CALIB[CAR.HONDA_ACCORD]
       self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL, gain=gain, tau_s=tau, max_relief=cap)
@@ -332,7 +335,9 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
       gas = float(np.interp(gas_pedal_force * self.bosch_gas_factor,
                             self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
       gas = min(gas, max(60.0, self.bosch_last_gas + 60.0))
-      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, accel=self.accel)
+      self.accel = self.paddle_ramp.update(self.accel, braking, self.braking, stopping, False, v_ego)
+      self.braking = braking
       gas = self.brake_edge.limit_gas(gas)
       self.bosch_last_gas = gas
       return self.accel, gas, gas_pedal_force, braking
@@ -668,6 +673,120 @@ def test_brake_edge_needs_a_slowing_request():
   assert not edge.update(low, False, True, accel=0.05)
   # stopping always brakes
   assert edge.update(low, True, True, accel=0.05)
+
+
+def test_the_accord_brake_edge_needs_a_plan_that_asks_for_decel():
+  """r48 downhill taps: the hill term alone pushed a plan of -0.008..+0.03 under the on threshold and latched the brake request
+  for 1.5 s; the brake bit gave only the coast floor the gas sentinel already gives. The Accord's edge needs BOSCH_A_BRAKE_PLAN_MIN."""
+  from opendbc.car.honda.bosch_longitudinal import BoschABrakeEdge, BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_BRAKE_MIN_HOLD_S, BOSCH_A_BRAKE_PLAN_MIN
+  edge = BoschABrakeEdge(0.02, plan_min=BOSCH_A_BRAKE_PLAN_MIN)
+  low = BOSCH_A_BRAKE_FORCE_ON - 0.3
+  for accel in (0.03, 0.0, -0.0019, -0.008, -0.01):
+    assert not edge.update(low, False, True, accel=accel), accel
+  assert edge.update(low, False, True, accel=-0.03)
+  # once on, the hold and the release are unchanged: a plan up to the escape force keeps it for the minimum hold ...
+  frames = 0
+  while edge.update(low, False, True, accel=0.05):
+    frames += 1
+  assert frames * 0.02 == pytest.approx(BOSCH_A_BRAKE_MIN_HOLD_S, abs=0.04)
+  # ... and after it the stock release applies (accel <= 0 and the force past the release)
+  assert edge.update(low, False, True, accel=-0.03)
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    edge.update(low, False, True, accel=-0.03)
+  assert edge.update(low, False, True, accel=-0.01)  # already on: the stock release keeps it, as before
+  assert not edge.update(low, False, True, accel=0.05)
+  assert edge.update(low, True, True, accel=0.0)  # stopping always brakes
+  # other cars keep the stock rule: a zero request still brakes
+  stock = BoschABrakeEdge(0.02)
+  assert stock.update(low, False, True, accel=0.0)
+
+
+def acc_frame(accel, gas, force, braking):
+  from types import SimpleNamespace as NS
+  from opendbc.car.honda import hondacan
+  from opendbc.car.honda.values import HondaFlags
+  seen = []
+  packer = NS(make_can_msg=lambda name, bus, values: seen.append((name, dict(values))) or (name, values))
+  hondacan.create_acc_commands(packer, NS(pt=0), True, True, accel, gas, 0, NS(flags=int(HondaFlags.BOSCH)),
+                               gas_force=force, braking=braking)
+  return next(v for n, v in seen if n == "ACC_CONTROL")
+
+
+def test_a_zero_plan_downhill_tap_is_no_brake_request_on_the_accord_only():
+  """The hill term (-0.30) under a plan of 0.0: the Accord coasts on the sentinel (no brake bit); other Bosch-A cars brake."""
+  for identity, expected in ((CAR.HONDA_ACCORD, False), (CAR.HONDA_CIVIC_BOSCH, True)):
+    lon = owner(identity)
+    lon.set_factors(1.0, 0.1)  # the car's learned wind factor: the hill term alone is then under -0.20
+    cc, cs = inputs(speed=18.0)
+    for _ in range(120):
+      lon.observe_orientation((0.0, -0.031, 0.0))
+      accel, gas, force, braking = lon.update(cc, cs, 0.0)
+    assert force < -0.20 and lon.hill_pitch < -0.02  # the hill term alone puts the force under the on threshold
+    assert braking is expected, identity
+    frame = acc_frame(accel, gas, force, braking)
+    assert frame["GAS_COMMAND"] == -30000  # the gas sentinel: the coast regen the brake bit gave, now with no brake request
+    assert frame["BRAKE_REQUEST"] == frame["BRAKE_LIGHTS"] == (1 if expected else 0)
+  lon = owner(CAR.HONDA_ACCORD)
+  lon.set_factors(1.0, 0.1)
+  cc, cs = inputs(speed=18.0)
+  for _ in range(120):
+    lon.observe_orientation((0.0, -0.031, 0.0))
+    out = lon.update(cc, cs, -0.05)  # the plan asks for decel: the request is made
+  assert out[3] is True
+
+
+def test_the_paddle_rolloff_ramps_smoothly_from_the_floor_to_a_shallow_request():
+  """The paddle's gentle rolloff without its steps: ACCEL_COMMAND starts at the coast floor (-0.45) and ramps at 0.6 m/s^2/s."""
+  from opendbc.car.honda.bosch_longitudinal import ShallowBrakeRamp, BOSCH_A_PADDLE_FLOOR, BOSCH_A_PADDLE_RATE
+  ramp = ShallowBrakeRamp(0.02)
+  frames = [ramp.update(-0.9, True, i > 0, False, False, 18.0) for i in range(60)]
+  assert frames[0] == BOSCH_A_PADDLE_FLOOR
+  steps = [a - b for a, b in zip(frames, frames[1:])]  # how much harder each frame
+  assert all(-1e-9 <= s <= BOSCH_A_PADDLE_RATE * 0.02 + 1e-9 for s in steps)  # smooth: at most the ramp rate, never softer
+  assert any(s > 0.0 for s in steps)
+  reach = round((0.9 + BOSCH_A_PADDLE_FLOOR) / (BOSCH_A_PADDLE_RATE * 0.02))  # 0.75 s from the floor to -0.9
+  assert frames[reach - 1] > -0.9 and frames[reach] == pytest.approx(-0.9)
+  assert frames[-1] == -0.9
+
+
+def test_the_paddle_ramp_follows_an_easing_request_and_sends_urgent_ones_at_once():
+  from opendbc.car.honda.bosch_longitudinal import ShallowBrakeRamp
+  ramp = ShallowBrakeRamp(0.02)
+  assert ramp.update(-0.9, True, False, False, False, 18.0) == -0.45
+  assert ramp.update(-0.3, True, True, False, False, 18.0) == -0.3  # eased: at once, never harder than the request
+  for accel, stopping, hard, v, was in ((-1.2, False, False, 18.0, False),  # deeper than the paddle (stage 4): in full
+                                        (-0.9, True, False, 18.0, False),   # stopping
+                                        (-0.9, False, True, 18.0, False),   # hard-braking lead
+                                        (-0.9, False, False, 2.0, False),   # below BOSCH_A_PADDLE_MIN_V
+                                        (-0.9, False, False, 18.0, True),   # already braking when the ramp was not running
+                                        (-0.2, False, False, 18.0, False)):  # inside the floor: the car gives the floor anyway
+    ramp.reset()
+    assert ramp.update(accel, True, was, stopping, hard, v) == accel
+  ramp.reset()
+  assert ramp.update(-0.9, False, True, False, False, 18.0) == -0.9  # not braking: unchanged
+  assert not ramp.active
+
+
+def test_a_shallow_brake_request_comes_on_as_the_paddle_does():
+  """Through the real controller: the brake bit turns on at the floor and ACCEL_COMMAND ramps smoothly down to the request."""
+  lon = owner(CAR.HONDA_ACCORD)
+  cc, cs = inputs(speed=18.0)
+  for _ in range(40):
+    lon.update(cc, cs, 0.0)
+  frames = [lon.update(cc, cs, -0.9) for _ in range(150)]
+  braking = [f for f in frames if f[3]]
+  assert braking and braking[0][0] == pytest.approx(-0.45)
+  accels = [f[0] for f in braking]
+  assert all(b <= a + 1e-9 for a, b in zip(accels, accels[1:]))                 # never softer once it got harder
+  assert all(a - b <= 0.6 * 0.02 + 1e-6 for a, b in zip(accels, accels[1:]))   # and no step bigger than the ramp rate
+  assert accels[-1] <= -0.85                                                    # at the request (less the onset relief) within 3 s
+  assert not any(f[3] for f in [lon.update(cc, cs, 0.3) for _ in range(5)])
+  # a deep request is not ramped (only the onset relief takes its share off, as before)
+  lon = owner(CAR.HONDA_ACCORD)
+  for _ in range(40):
+    lon.update(cc, cs, 0.0)
+  first = next(f for f in (lon.update(cc, cs, -1.5) for _ in range(10)) if f[3])
+  assert first[0] <= -1.2
 
 
 def test_legacy_brake_path_needs_a_slowing_request():

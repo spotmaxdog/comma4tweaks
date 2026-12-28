@@ -44,9 +44,10 @@ def cforce(controller, v):
 
 
 class Before:
-  """The brake edge exactly as it was before the coast change (frozen copy of BoschABrakeEdge.update)."""
-  def __init__(self, dt):
-    self.dt = dt
+  """The brake edge exactly as it was before the coast change (frozen copy of BoschABrakeEdge.update), plus the Accord's
+  BOSCH_A_BRAKE_PLAN_MIN latch rule of 2026-12-28 (the downhill tap fix: it applies with the coast toggle on or off)."""
+  def __init__(self, dt, plan_min=0.0):
+    self.dt, self.plan_min = dt, plan_min
     self.reset()
 
   def reset(self):
@@ -65,7 +66,7 @@ class Before:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and f <= BOSCH_A_BRAKE_HOLD_ESCAPE
       self.braking = held or (accel <= 0.0 and f <= BOSCH_BRAKE_FORCE_RELEASE)
     else:
-      self.braking = accel <= 0.0 and f < BOSCH_A_BRAKE_FORCE_ON
+      self.braking = accel <= -self.plan_min and f < BOSCH_A_BRAKE_FORCE_ON
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -87,7 +88,7 @@ def test_switch_off_matches_the_code_before_the_change_over_a_swept_grid(identit
   rng = np.random.default_rng(7)
   for _ in range(1):
     controller = make(identity, coast=False)
-    old = Before(0.02)
+    old = Before(0.02, plan_min=BL.BOSCH_A_BRAKE_PLAN_MIN if identity == CAR.HONDA_ACCORD else 0.0)
     n = 40000
     v = np.clip(20.0 + np.cumsum(rng.normal(0.0, 0.08, n)), 0.0, 36.0)
     f = 1.0 * np.sin(np.linspace(0.0, 90.0 * np.pi, n)) - 0.2 + rng.normal(0.0, 0.1, n)

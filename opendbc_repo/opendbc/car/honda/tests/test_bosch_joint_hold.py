@@ -161,7 +161,8 @@ def test_no_brake_is_later_or_softer_than_without_the_holds():
         was = b[3]
         if a[3]:
           assert sent(a) == 0.0
-          assert not b[3] or a[0] <= b[0] + 1e-6
+          # the Accord's paddle rolloff (ShallowBrakeRamp) can leave the two controllers one ramp step apart: 0.6 m/s^2/s * 0.02 s
+          assert not b[3] or a[0] <= b[0] + 0.6 * 2 * DT + 1e-6
         holds.add((joint.dwl.gas is not None, joint.lead_hold.holding))
     assert brakes > 10 and {(True, False), (False, True), (False, False)} <= holds
 

@@ -105,12 +105,12 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   from pathlib import Path
   from types import SimpleNamespace as NS
   from unittest.mock import Mock
-  from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET, NAV_CHIP_WIDGET, STOPPED_TIMER_WIDGET, placement, widget_order, RAIL_WIDGETS
+  from openpilot.starpilot.ui.onroad_customization import ENGINE_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, STOPPED_TIMER_WIDGET, placement, widget_order, RAIL_WIDGETS
 
   source = Path(__file__).parents[1] / 'onroad.py'
   tree = ast.parse(source.read_text())
   method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == '_ordered_widgets')
-  namespace: dict[str, Any] = {'CLOCK_WIDGET': CLOCK_WIDGET, 'MODE_WIDGET': MODE_WIDGET,
+  namespace: dict[str, Any] = {'CLOCK_WIDGET': CLOCK_WIDGET, 'ENGINE_WIDGET': ENGINE_WIDGET, 'MODE_WIDGET': MODE_WIDGET,
                              'NAV_CHIP_WIDGET': NAV_CHIP_WIDGET, 'placement': placement, 'widget_order': widget_order,
                              'RAIL_WIDGETS': RAIL_WIDGETS, 'STOPPED_TIMER_WIDGET': STOPPED_TIMER_WIDGET,
                              'render_rear_fog': lambda *args: seen.append('rear_fog'), 'compact_wheel_warning': lambda state: False,
@@ -126,6 +126,7 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   view._driving_mode = lambda *args: seen.append(MODE_WIDGET)
   view._clock = lambda *args: seen.append(CLOCK_WIDGET)
   view._weather = lambda *args: seen.append('weather')
+  view._engine_info = lambda *args: seen.append(ENGINE_WIDGET)
   view._stopped_timer = lambda *args: seen.append(STOPPED_TIMER_WIDGET)
   for attr, key in [('unified_speed', 'cruise_limits'), ('current_speed', 'current_speed'), ('cem_gauge', 'cem_gauge'),
                     ('steering_wheel', 'steering_wheel'), ('torque_bar', 'torque_bar')]:

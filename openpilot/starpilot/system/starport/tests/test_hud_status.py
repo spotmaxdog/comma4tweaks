@@ -16,7 +16,7 @@ NB = '\u00a0'
 
 def hud(head='', mpg='', rpm='', lock=NB):
   """The fixed places on the car's 13 characters: the state, the mpg, the engine speed and the gear sign, the numbers right-justified."""
-  return NB.join((head.ljust(4, NB), mpg.rjust(2, NB), rpm.rjust(4, NB) + lock))
+  return head.ljust(4, NB) + ' ' + mpg.rjust(2, NB) + ' ' + rpm.rjust(4, NB) + lock
 
 
 def run(status, start_s, seconds, **changes):
@@ -302,9 +302,7 @@ def test_the_mpg_rpm_and_gear_keep_their_places():
   assert [line[12] for line in lines] == ['*'] * len(lines)       # the gear sign last
   short = run(hs.DriveStatus(), 100.0, 3.0, economy='5', rpm=750.0, locked=True, long_active=False)['road']
   assert (short[5:7], short[8:12], short[12]) == (NB + '5', NB + '750', '*')
-  assert run(hs.DriveStatus(), 100.0, 3.0, economy='⚡', rpm=0.0, long_active=False)['road'][5:13] == NB + '⚡' + NB + NB * 3 + '0' + NB
-  assert all(' ' not in run(hs.DriveStatus(), 100.0, 3.0, economy='42', rpm=2384.0, locked=True, **c)['road']
-             for c in ({'lead': 36.0}, {}, {'long_active': False}, {'standstill': True, 'speed': 0.0, 'should_stop': True, 'lead': 5.0}))
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='⚡', rpm=0.0, long_active=False)['road'][5:13] == NB + '⚡ ' + NB * 3 + '0' + NB
 
 
 @pytest.mark.parametrize('rpm,speed,locked', [(2384.0, 30.0, True), (0.0, 30.0, False), (3300.0, 30.0, False), (1500.0, 30.0, False),

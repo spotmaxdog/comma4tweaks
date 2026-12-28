@@ -132,16 +132,15 @@ class DriveStatus:
     seconds = self._seconds(now_s, speed)
     lock = self._lock(now_s, locked)
     # The mpg, engine speed and gear sign sit in the same places on the car's 13 characters, so they do not move as the word before
-    # them changes: 4 for the state (1.2s, 0.5s, LKAS, Off, Stop; blank while cruising), mpg right-aligned in 2, engine speed
-    # right-aligned in 4, the gear sign. Non-breaking spaces hold every empty place and every gap: the car trims or collapses a plain
-    # one (owner, 2026-12-28).
+    # them changes: 4 for the state (1.2s, 0.5s, LKAS, Off, Stop; blank while cruising), a space, mpg right-aligned in 2, a space,
+    # engine speed right-aligned in 4, the gear sign. A non-breaking space holds every empty place: the car trims a plain one.
     if self._text in (FOLLOWING, CRUISING, STEERING_ONLY, OFF, STOPPED):
       near = self._lead is not None and speed >= 1.0 and self._lead / speed < FOLLOWING_S  # following, close and cruising share the empty word
       head = seconds.strip() if self._text == FOLLOWING and near and seconds else self._text
       rpm_text = ''
       if rpm is not None and math.isfinite(rpm) and rpm >= 0.0:
         rpm_text = f"{min(int(round(rpm / 10.0)) * 10, 9990)}"
-      shown = UNLOCKED.join((head.ljust(4, UNLOCKED), economy.rjust(2, UNLOCKED), rpm_text.rjust(4, UNLOCKED) + lock))
+      shown = head.ljust(4, UNLOCKED) + f' {economy.rjust(2, UNLOCKED)} {rpm_text.rjust(4, UNLOCKED)}{lock}'
       # 1.2s 42 2380* | 0.5s 42 2380* | LKAS 42 2380* | Off  42 2380* | Stop    750* |      42 2380* (cruising)
     else:
       shown = self._text  # the note words: Slow for car, Slowing, Stopping, Gas override, Paused

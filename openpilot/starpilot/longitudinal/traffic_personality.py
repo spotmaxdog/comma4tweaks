@@ -6,7 +6,7 @@ selfdriveState, in the unused deprecated.alertSound: the same 100 Hz message as 
 disagree, it is in the logs, and it goes stale with selfdrived. No new Params key, no schema change.
 
 The planner (traffic_driving.py, bosch_a_upstream.py) follows closer and fills gaps; the controller
-(opendbc honda/bosch_longitudinal.py) leaves out the steady lead hold."""
+(opendbc honda/bosch_longitudinal.py) closes up faster, up to that gap (bosch_lead_hold.py)."""
 from collections import deque
 import math
 

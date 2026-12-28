@@ -123,10 +123,12 @@ def test_update_hands_both_to_the_controller_and_never_gates_card():
 
 
 class _BothSm:
-  def __init__(self, one=None, two=None, should_stop=False, plan_stamp=NOW - 1_000_000, radar_stamp=NOW - 1_000_000):
+  def __init__(self, one=None, two=None, should_stop=False, plan_stamp=NOW - 1_000_000, radar_stamp=NOW - 1_000_000,
+               model_stamp=NOW - 1_000_000, probs=(0.02, 0.01, 0.14)):
     self.data = {caller.SERVICE: SimpleNamespace(longitudinalPlanSource="e2e", hasLead=False, shouldStop=should_stop),
-                 caller.LEAD_SERVICE: SimpleNamespace(leadOne=one or far(present=False), leadTwo=two or far(present=False))}
-    self.logMonoTime = {caller.SERVICE: plan_stamp, caller.LEAD_SERVICE: radar_stamp}
+                 caller.LEAD_SERVICE: SimpleNamespace(leadOne=one or far(present=False), leadTwo=two or far(present=False)),
+                 caller.MODEL_SERVICE: SimpleNamespace(leadsV3=[SimpleNamespace(prob=p) for p in probs])}
+    self.logMonoTime = {caller.SERVICE: plan_stamp, caller.LEAD_SERVICE: radar_stamp, caller.MODEL_SERVICE: model_stamp}
     self.valid, self.recv_frame = dict.fromkeys(self.data, True), dict.fromkeys(self.data, 5)
     self.ignore_alive, self.ignore_valid, self.ignore_average_freq = [], [], []
 
@@ -160,3 +162,39 @@ def test_update_hands_the_clear_road_to_the_controller(sm, clear):
   card = SimpleNamespace(CI=SimpleNamespace(CC=SimpleNamespace(bosch_longitudinal=SimpleNamespace(set_road_clear=got.append))), sm=sm)
   caller.update(card, NOW)
   assert got == [clear]
+
+
+def test_road_empty_is_no_lead_at_all():
+  assert caller.road_empty(_BothSm(), NOW)
+  for sm in (_BothSm(far()), _BothSm(None, far(radar=False)), _BothSm(should_stop=True), _BothSm(plan_stamp=NOW - 400_000_000),
+             _BothSm(radar_stamp=NOW - 400_000_000)):
+    assert not caller.road_empty(sm, NOW)
+
+
+@pytest.mark.parametrize("probs", [(0.15, 0.0, 0.0), (0.0, 0.0, 0.3), (0.9,), (), (float("nan"), 0.0, 0.0), (0.0, float("nan"), 0.0),
+                                   (0.0, 0.0, float("inf")), (float("-inf"), 0.0, 0.0), (None, 0.0, 0.0)])
+def test_a_road_with_a_car_the_camera_only_suspects_is_not_empty(probs):
+  sm = _BothSm(probs=probs)
+  assert not caller.road_empty(sm, NOW)
+  assert caller.road_clear(sm, NOW)  # the light-brake coast does not ask the camera
+
+
+def test_a_road_is_not_empty_without_a_camera_message():
+  for stamp in (NOW - 400_000_000, NOW + 1, 0):
+    assert not caller.road_empty(_BothSm(model_stamp=stamp), NOW)
+  for name, value in (("valid", False), ("recv_frame", 0)):
+    sm = _BothSm()
+    getattr(sm, name)[caller.MODEL_SERVICE] = value
+    assert not caller.road_empty(sm, NOW)
+  sm = _BothSm()
+  for known in (sm.data, sm.valid, sm.recv_frame, sm.logMonoTime):  # not subscribed at all
+    del known[caller.MODEL_SERVICE]
+  assert not caller.road_empty(sm, NOW)
+
+
+@pytest.mark.parametrize("sm,empty", [(_BothSm(), True), (_BothSm(far()), False)])
+def test_update_hands_the_empty_road_to_the_controller(sm, empty):
+  got = []
+  card = SimpleNamespace(CI=SimpleNamespace(CC=SimpleNamespace(bosch_longitudinal=SimpleNamespace(set_road_empty=got.append))), sm=sm)
+  caller.update(card, NOW)
+  assert got == [empty]

@@ -18,13 +18,15 @@ import time
 
 SERVICE = "longitudinalPlan"
 LEAD_SERVICE = "radarState"
+MODEL_SERVICE = "modelV2"  # the camera's own doubt about a car, for road_empty: no message card reads already carries it without a lead
 STATE_SERVICE = "selfdriveState"  # the Traffic personality
-SERVICES = (SERVICE, LEAD_SERVICE)
+SERVICES = (SERVICE, LEAD_SERVICE, MODEL_SERVICE)
 STALE_NS = 300_000_000  # 0.3 s: the planner runs at 20 Hz
+CAMERA_DOUBT = 0.15     # leadsV3 prob: 60 of 62 logged new leads were over it before they were published (above 0.5), 1.3 s earlier in the median
 
 
 def subscribe(CP, subscribed_services: list[str]) -> bool:
-  """Add longitudinalPlan and radarState to card's services when Drive with Load is on; returns whether it is on. Only the Bosch-A
+  """Add longitudinalPlan, radarState and modelV2 to card's services when Drive with Load is on; returns whether it is on. Only the Bosch-A
   Accord ever qualifies: any other car returns False before the flag file is read and its services stay as they were."""
   from openpilot.starpilot.car.honda.longitudinal import read_drive_with_load
   from openpilot.starpilot.longitudinal.cruise_deadband import accord_bosch_a
@@ -90,10 +92,26 @@ def lead_brake(sm, now_ns: int | None = None):
     return None
 
 
+def chosen(sm, v_ego: float, now_ns: int | None = None) -> tuple[float | None, bool]:
+  """(the distance the driver chose in m, Traffic). (None, False) from a missing, invalid or old selfdriveState: the hold is then as
+  without a chosen gap. Card's own checks of selfdriveState are left alone, so not _fresh()."""
+  from openpilot.starpilot.longitudinal.chosen_gap import gap_m
+  try:
+    now_ns = time.monotonic_ns() if now_ns is None else now_ns
+    stamp = sm.logMonoTime[STATE_SERVICE]
+    if not (sm.valid[STATE_SERVICE] and stamp > 0 and abs(now_ns - stamp) <= STALE_NS):
+      return None, False
+    personality = sm[STATE_SERVICE].personality
+    quick = traffic(sm, now_ns)
+    return gap_m(int(getattr(personality, "raw", personality)), quick, v_ego), quick
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return None, False
+
+
 def follow_lead(sm, now_ns: int | None = None):
   """The radar lead being followed as one bosch_lead_hold.FollowLead: leadOne's speed, and the nearest distance, fastest closing,
   shortest time to contact and hardest braking of both leads (a second, camera-only one can only end a hold). None without a radar
-  leadOne, or when any number is unknown."""
+  leadOne, or when any number is unknown. With it goes the gap the driver chose (chosen_gap.py), None when that is not known."""
   from opendbc.car.honda.bosch_lead_hold import FollowLead
   try:
     if not _fresh(sm, LEAD_SERVICE, now_ns):
@@ -112,7 +130,7 @@ def follow_lead(sm, now_ns: int | None = None):
       d_rel, closing, a_lead = min(d_rel, d), max(closing, -v_rel), min(a_lead, a)
       if v_rel < 0.0:
         ttc = min(ttc, max(d, 0.0) / -v_rel)
-    return FollowLead(d_rel, v_lead, closing, ttc, a_lead)
+    return FollowLead(d_rel, v_lead, closing, ttc, a_lead, *chosen(sm, v_lead - float(one.vRel), now_ns))
   except (KeyError, AttributeError, TypeError, ValueError):
     return None
 
@@ -126,6 +144,17 @@ def road_clear(sm, now_ns: int | None = None) -> bool:
     radar_state = sm[LEAD_SERVICE]
     return all(not lead.present or lead_is_clear(float(lead.dRel), float(lead.vRel), max(float(lead.vLead) - float(lead.vRel), 0.0))
                for lead in (radar_state.leadOne, radar_state.leadTwo))
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return False
+
+
+def road_empty(sm, now_ns: int | None = None) -> bool:
+  """road_clear(), no lead at all, however far, and the camera does not even suspect one. False when that is not known."""
+  try:
+    if not road_clear(sm, now_ns) or sm[LEAD_SERVICE].leadOne.present or sm[LEAD_SERVICE].leadTwo.present or not _fresh(sm, MODEL_SERVICE, now_ns):
+      return False
+    probs = [float(lead.prob) for lead in sm[MODEL_SERVICE].leadsV3]
+    return bool(probs) and all(0.0 <= prob < CAMERA_DOUBT for prob in probs)  # not finite: False
   except (KeyError, AttributeError, TypeError, ValueError):
     return False
 
@@ -166,5 +195,7 @@ def update(card, now_ns: int | None = None) -> None:
     owner.set_traffic(traffic(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_road_clear"):
     owner.set_road_clear(road_clear(card.sm, now_ns))
+  if owner is not None and hasattr(owner, "set_road_empty"):
+    owner.set_road_empty(road_empty(card.sm, now_ns))
   if owner is not None and hasattr(owner, "set_hill_preview"):
     owner.set_hill_preview(hill_preview(now_ns))

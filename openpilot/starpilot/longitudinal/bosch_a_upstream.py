@@ -435,7 +435,7 @@ class LongitudinalPlanner(_upstream.LongitudinalPlanner):
         return min(out, traffic_driving.keep_gap(sm, float(self.mpc.params[0, 4]))) if self._traffic and not blocked else out
 
       def follow_gate(sm, *, a_e2e, a_mpc, **kwargs):
-        # behind a gap wider than wanted the lead plan also takes the place of the model's mild request
+        # behind a gap wider than wanted the lead plan also takes the place of the model's mild request (GapFill)
         floor = stock_gate(sm, a_e2e=a_e2e, a_mpc=a_mpc, **kwargs)
         if self._fill_share <= 0.0 or not a_e2e >= traffic_driving.MODEL_BRAKES or a_mpc <= a_e2e:
           return floor

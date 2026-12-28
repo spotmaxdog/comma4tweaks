@@ -1,8 +1,10 @@
-"""The driving of the Traffic personality (traffic_personality.py): the following times and GapFill, for bosch_a_upstream.py."""
+"""The driving of the Traffic personality (traffic_personality.py): the following times and GapFill, for bosch_a_upstream.py.
+With the other personalities GapFill pushes nothing; in the FULL variant the chosen gap wins over the model's mild request (SHARE_*)."""
 import math
 
 import numpy as np
 
+from opendbc.car.honda import bosch_lead_hold
 from openpilot.common.constants import CV
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import HORIZON_MASK, lateral_accel_ahead, lead_confirmed
 from openpilot.starpilot.longitudinal.upstream.mpc import COMFORT_BRAKE, STOP_DISTANCE
@@ -37,6 +39,10 @@ SHORT_GAIN = (0.08, 0.3)         # m/s^2 per m short, and per m/s of closing spe
 SHORT_MOST = 0.4                 # m/s^2, a light brake. The MPC asks for more by itself
 SHARE_RATE = 1.0                 # 1/s up, and down when Traffic is switched off: no step from the model's request to the lead plan's
 SHARE_M = 3.0                    # m of excess gap over which the lead plan takes over from the model's mild request
+# Not Traffic, and only in the FULL variant (bosch_lead_hold.CLOSE_UP). Owner 2026-12-27: the gap setting wins over the model's "just hold".
+# MILD fades that out too: all of it from 0.0 up, little is left at -0.12 (a steady lead is still followed at 1.6-2.5 s), nothing at
+# MODEL_BRAKES (the car falls back). In town the model's mild request may be for more than the lead, and it keeps it
+SHARE_V = (15.6, 20.0)           # m/s, none of it at the first (35 mph), all of it at the second
 
 
 class GapFill:
@@ -93,7 +99,7 @@ class GapFill:
       return None, 0.0
     lead = sm['radarState'].leadOne
     if lead.radarTrackId != self.track:
-      self.track, self.steady_s, self.accel = lead.radarTrackId, 0.0, 0.0
+      self.track, self.steady_s, self.accel, self.share = lead.radarTrackId, 0.0, 0.0, 0.0
     self.steady_s = min(self.steady_s + self.dt, FILL_STEADY_S)
     v_ego, v_lead, d_rel = float(sm['carState'].vEgo), float(lead.vLead), float(lead.dRel)
     closing, v = v_ego - v_lead, max(v_ego, v_lead)
@@ -111,14 +117,16 @@ class GapFill:
       self.accel = min(want, max(self.accel, min(a_lead_plan, want)) + FILL_JERK * self.dt)
     else:
       self.accel = want if on else max(want, self.accel - FILL_JERK * self.dt)
-    share = min(excess / SHARE_M, 1.0) if on and self.steady_s >= FILL_STEADY_S - 1e-6 and excess > 0.0 else 0.0
-    self.share = min(share, self.share + SHARE_RATE * self.dt) if on else max(share, self.share - SHARE_RATE * self.dt)
+    share = min(excess / SHARE_M, 1.0) if self.steady_s >= FILL_STEADY_S - 1e-6 and excess > 0.0 else 0.0
+    if not on:
+      share = max(share * float(np.interp(v_ego, SHARE_V, (0.0, 1.0))) if bosch_lead_hold.CLOSE_UP else 0.0, self.share - SHARE_RATE * self.dt)
+    self.share = min(share, self.share + SHARE_RATE * self.dt)
     return (self.accel if self.accel > 0.0 else None), room * self.share
 
 
 def keep_gap(sm, follow_s: float) -> float:
-  """At most this acceleration (0 or a light slowdown, inf: no say) while the car drifts closer than wanted. The steady lead hold is off,
-  so nothing else corrects a gas that is a little too much; the MPC alone asks for too little to be felt until it is metres short."""
+  """At most this acceleration (0 or a light slowdown, inf: no say) while the car drifts closer than wanted. Outside the
+  steady lead hold nothing else corrects a gas that is a little too much; the MPC alone asks for too little to be felt until it is metres short."""
   lead, v_ego = sm['radarState'].leadOne, float(sm['carState'].vEgo)
   if not lead.present:
     return math.inf

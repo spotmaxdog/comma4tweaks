@@ -74,10 +74,10 @@ class MildCoast:
     self.v_start: float | None = None  # speed at the first coast of a run; a brake in between does not start it anew
 
   def update(self, driving: bool, clear: bool, source: str | None, handed_over: bool, wanted: bool, braking: bool, plan: float,
-             v_ego: float, hill: float) -> str | None:
+             v_ego: float, hill: float, dip: bool = False) -> str | None:
     """driving: long control in its pid state, no pedal. clear: no lead near, no stop planned, fast enough. handed_over: Drive with Load
     has the plan now. wanted: the stock edge has the brake on, or turns it on now (while coasting: the edge that runs beside).
-    braking: a request is on now."""
+    braking: a request is on now. dip: bosch_lane_change_dip leaves this request out, whatever the thresholds here say."""
     if not driving:
       self.reset()
       return None
@@ -87,8 +87,8 @@ class MildCoast:
     if not self.on and self.v_start is not None and v_ego <= self.v_start:
       self.v_start = None
     if not self.on:
-      if (wanted and source == "e2e" and self.clear_s >= CLEAR_S and self.v_start is None and
-          coast_instead(plan, v_ego, hill, braking)):
+      if wanted and source == "e2e" and (dip and clear or self.clear_s >= CLEAR_S and self.v_start is None and
+                                         coast_instead(plan, v_ego, hill, braking)):
         self.on, self.v_start = True, v_ego
         return COAST
       return None
@@ -97,7 +97,7 @@ class MildCoast:
       return RESTORE if wanted else GAS
     if handed_over:
       return GAS
-    if wanted and (not coast_instead(plan, v_ego, hill, False) or v_ego > self.v_start + SPEED_GAIN):
+    if wanted and not dip and (not coast_instead(plan, v_ego, hill, False) or v_ego > self.v_start + SPEED_GAIN):
       return BRAKE
     if not keep_coasting(plan, v_ego, hill):
       self.v_start = None

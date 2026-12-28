@@ -2,8 +2,10 @@
 import math
 from types import SimpleNamespace as NS
 import unittest
+from unittest import mock
 
 import numpy as np
+from opendbc.car.honda import bosch_lead_hold
 from opendbc.car.interfaces import ACCEL_MAX
 from openpilot.cereal import log
 from openpilot.starpilot.longitudinal import traffic_driving as td, traffic_personality as tp
@@ -99,6 +101,30 @@ class TestGapFill(unittest.TestCase):
     gap_fill, _, _ = fill(gap=100.0)
     self.assertEqual(fill(DT, gap_fill, gap=100.0, track=2)[1], [0.0])
 
+  def test_another_lead_ends_the_share_in_the_same_frame(self):
+    for on in (True, False):
+      with mock.patch.object(bosch_lead_hold, 'CLOSE_UP', True):
+        gap_fill, _, share = fill(on=on, mph=65, gap=100.0)
+        self.assertEqual(share[-1], 1.0)
+        self.assertEqual(max(fill(0.9, gap_fill, on=on, mph=65, gap=100.0, track=2)[2]), 0.0, on)
+
+  def test_at_the_wanted_gap_the_share_ends_in_the_same_frame_in_traffic(self):
+    gap_fill, _, share = fill(mph=65, gap=100.0)
+    self.assertEqual(share[-1], 1.0)
+    self.assertEqual(fill(DT, gap_fill, mph=65, gap=6 + 0.75 * 65 * MPH - 1.0)[2], [0.0])
+
+  def test_the_share_fades_with_the_models_request(self):
+    with mock.patch.object(bosch_lead_hold, 'CLOSE_UP', True):
+      share = [fill(on=False, mph=65, gap=100.0, a_model=a)[2][-1] for a in (0.0, -0.05, -0.12, -0.149, -0.151)]
+    self.assertEqual((share[0], share[-1]), (1.0, 0.0))
+    self.assertEqual(share, sorted(share, reverse=True))
+    self.assertTrue(0.1 < share[2] < 0.3 and share[3] < 0.01, share)
+
+  def test_calm_leaves_the_model_its_request_except_in_traffic(self):
+    with mock.patch.object(bosch_lead_hold, 'CLOSE_UP', False):
+      self.assertEqual(max(fill(on=False, mph=65, gap=100.0)[2]), 0.0)
+      self.assertEqual(fill(on=True, mph=65, gap=100.0)[2][-1], 1.0)
+
   def test_switched_off_it_ramps_away(self):
     gap_fill, before, _ = fill(gap=100.0)
     _, out, share = fill(2.0, gap_fill, on=False, gap=100.0)
@@ -192,7 +218,19 @@ class TestPlanner(unittest.TestCase):
     p.update(frame(personality=log.LongitudinalPersonality.relaxed), now_ns=NOW)
     self.assertFalse(p._traffic)
 
-  def test_aggressive_is_what_it_was(self):
+  @mock.patch.object(bosch_lead_hold, 'CLOSE_UP', True)
+  def test_the_gap_wins_over_a_mild_model_with_every_personality(self):
+    for personality in (0, 1, 2):
+      for mph, wins in ((65, True), (30, False)):
+        kw = dict(traffic=False, personality=personality, mph=mph, gap=90.0)
+        self.assertEqual(self.drive(a_model=-0.1, **kw)[1][-1] > -0.02, wins, (personality, mph))
+        for real in (-0.16, -0.5, -2.0):
+          p, _ = self.drive(a_model=-0.1, **kw)
+          self.assertLessEqual(self.drive(p=p, seconds=DT, a_model=real, **kw)[1][0], -0.09)
+          self.assertEqual(p._fill_share, 0.0)
+
+  @mock.patch.object(bosch_lead_hold, 'CLOSE_UP', True)
+  def test_aggressive_is_what_it_was_in_town(self):
     def trace(p):
       return [self.drive(p=p, seconds=2.0, traffic=False, a_model=a, gap=g)[1] for a, g in ((0.05, 90.0), (0.6, 40.0), (-0.4, 25.0))]
     plain = build(ACCORD_HYBRID, False)

@@ -651,6 +651,9 @@ class CityHold:
     self.v_hold = self.hill = None
     self.ahead = 0.0        # what the map adds to the hill
 
+  def same_set(self, v_set: float) -> bool:
+    return self.v_set is not None and abs(v_set - self.v_set) <= 0.1
+
   def idle(self):
     self.taking_over = self.moving = True
     self.idle_s += self.dt
@@ -659,7 +662,7 @@ class CityHold:
 
   def update(self, plan_force: float, v_ego: float, v_set: float, band: Band, cap: float, hill: float, last_gas: float, gas_of,
              ease: float, preview=None) -> float | None:
-    if self.v_set is None or abs(v_set - self.v_set) > 0.1:
+    if not self.same_set(v_set):
       self.clear()
       self.v_set = v_set
     fresh = self.hill is None or self.idle_s > PUSH_ACCEL_TAU / 2  # a one-frame source flip keeps what the map added
@@ -720,6 +723,11 @@ class DriveWithLoad:
     self.lead_active = False   # update_lead_follow owns this frame (a lead plan source)
     self.lead_loading = False  # lead-following gas/glide hysteresis state
 
+  def cruise_request(self, v_ego: float, v_set: float) -> float:
+    """What a plain cruise plan asks inside the band and over it (starpilot/longitudinal/cruise_deadband.py)."""
+    band = band_for(v_set, self.profile)
+    return max(deadband_cruise_request(v_ego - v_set, band), edge_request(v_ego - v_set, band))
+
   def update(self, plan_force: float, v_ego: float, v_set: float, active: bool, long_state,
              raw_plan_force: float | None = None, plan_accel: float | None = None,
              road_load: float | None = None, engine_rpm: float | None = None, hill: float = 0.0, last_gas: float = 0.0,
@@ -731,7 +739,7 @@ class DriveWithLoad:
     (without it the city cap applies); engine_rpm is unused here: the declutch learner observes the commanded force
     after the gas ramps through observe_commanded(). hill, last_gas, gas_of: for HighwayThrottle, whose gas is left in
     self.gas (without gas_of it is off). resuming: an inactive frame, but only because the plan has not been cruise for
-    long enough yet: the brakes are stock, and a hold it interrupted keeps the gas. preview: the grade ahead, for both holds."""
+    long enough yet, or is the model's for a moment: the brakes are stock, and a hold it interrupted keeps the gas. preview: the grade ahead, for both holds."""
     self.gas = None
     brake_force = plan_force if raw_plan_force is None else min(plan_force, raw_plan_force)
     self.band = band = band_for(v_set, self.profile)
@@ -755,7 +763,10 @@ class DriveWithLoad:
         self.gas = self.throttle.update(plan_force, v_ego, v_set, band, self.cap, edge, hill, last_gas, gas_of, ease, preview)
       else:
         self.throttle.idle(plan_accel)
-      self.city.idle()
+      if resuming and can_city and self.city.same_set(v_set):
+        self.gas = self.city.update(plan_force, v_ego, v_set, band, self.cap, hill, last_gas, gas_of, ease, preview)
+      else:
+        self.city.idle()
       return plan_force, True
 
     overspeed = speed_error > band.above + band.overspeed_margin

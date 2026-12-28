@@ -9,9 +9,9 @@ from openpilot.starpilot.system.starport.display_profile import record_screen, r
 from openpilot.starpilot.system.starport.projection_layout import (
   default_layout, default_layout_for_viewport, validate_layout, validate_layout_for_viewport, decode_layout, layout_metadata,
   projection_customization, ProjectionLayoutSource,
-  PROJECTION_WIDGETS, NAV_CARD, NAV_MAP, FAVORITE_WIDGETS, BOOKMARK_WIDGET, CAR_EXIT, ACTION_WIDGETS, placement_size,
+  PROJECTION_WIDGETS, NAV_CARD, NAV_MAP, FAVORITE_WIDGETS, BOOKMARK_WIDGET, CAR_EXIT, ACTION_WIDGETS, placement_size, ENGINE_STACK_GAP,
 )
-from openpilot.starpilot.ui.onroad_customization import CLOCK_WIDGET, MODE_WIDGET, STOPPED_TIMER_WIDGET, default_document, customization_metadata, NAV_CARD_SIZE
+from openpilot.starpilot.ui.onroad_customization import CLOCK_WIDGET, ENGINE_WIDGET, MODE_WIDGET, STOPPED_TIMER_WIDGET, default_document, customization_metadata, NAV_CARD_SIZE
 from openpilot.starpilot.saved_document import commit_exact
 
 SCREEN = {'version': 1, 'width': 1280, 'height': 720, 'margin_width': 0,
@@ -448,6 +448,18 @@ class TestProjectionLayout(unittest.TestCase):
         self.assertEqual(validate_layout(migrated, SCREEN), migrated)
         converted = projection_customization(migrated, default_document())
         self.assertEqual(converted['layouts']['large'][key]['x'] + (migrated['canvas']['width'] - 1860) / 2, 500)
+
+  def test_engine_widget_stacks_above_the_turn_card(self):
+    height = layout_metadata(SCREEN)['widgets'][ENGINE_WIDGET]['height']
+    fresh = default_layout(SCREEN)['widgets']
+    self.assertEqual(fresh[ENGINE_WIDGET]['x'], fresh['nav_card']['x'])
+    self.assertEqual(fresh[ENGINE_WIDGET]['y'] + height + ENGINE_STACK_GAP, fresh['nav_card']['y'])
+    document = default_layout(SCREEN)
+    document['widgets'].pop(ENGINE_WIDGET)
+    document['widgets']['nav_card'].update(x=30, y=360)
+    migrated = validate_layout(document, SCREEN)
+    self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['x'], 30)
+    self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['y'], 360 - height - ENGINE_STACK_GAP)
 
   def test_favorite_display_migrates_and_uses_its_actual_footprint(self):
     document = default_layout(SCREEN)

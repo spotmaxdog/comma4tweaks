@@ -485,7 +485,7 @@ class OnroadView:
     submit(MODE_WIDGET, lambda: self._driving_mode(state, (width - 1860) / 2 if large else 0))
     submit(CLOCK_WIDGET, lambda: self._clock(state, (width - 1860) / 2 if large else 0))
     submit("weather", lambda: self._weather(state, (width - 1860) / 2 if large else 0))
-    submit(ENGINE_WIDGET, lambda: self._engine_info(state, (width - 1860) / 2 if large else 0))
+    submit(ENGINE_WIDGET, lambda: self._engine_info(state, (width - 1860) if large else 0))
     if state.alert.size != AlertSize.FULL:
       submit("rear_fog", lambda: render_rear_fog(state, profile))
     pending = manual_slc_confirmation(self.fonts.profile, state)

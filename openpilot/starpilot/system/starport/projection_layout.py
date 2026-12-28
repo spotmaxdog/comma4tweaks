@@ -24,6 +24,7 @@ DOCUMENT_PATH = DATA_DIR / 'layouts/document.json'
 
 # Layouts saved before these widgets existed gain them with their defaults.
 NAV_CARD, NAV_MAP = 'nav_card', 'nav_map'
+ENGINE_STACK_GAP = 10  # pixels between the engine widget and the turn card below it
 SCALED_WIDGETS = (NAV_CARD, 'pip_left', 'pip_right')
 NAV_HOME, NAV_WORK = 'nav_home', 'nav_work'
 FAVORITE_WIDGETS = (NAV_HOME, NAV_WORK)
@@ -89,7 +90,6 @@ def layout_metadata_for_viewport(viewport):
   widgets['cruise_limits']['default'].update(x=88, y=75)
   widgets[MODE_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
-  widgets[ENGINE_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets['steering_wheel']['default']['x'] += width - 1860
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
@@ -103,6 +103,8 @@ def layout_metadata_for_viewport(viewport):
   card_w, card_h = NAV_CARD_SIZE
   card_x, card_bottom = 1230 + width - 1860, 355 + card_h + 15
   widgets[NAV_CARD]['default'].update(x=card_x)
+  # The engine widget stacks directly above the turn card, left edges aligned.
+  widgets[ENGINE_WIDGET]['default'].update(x=card_x, y=widgets[NAV_CARD]['default']['y'] - widgets[ENGINE_WIDGET]['height'] - ENGINE_STACK_GAP)
   for key in SCALED_WIDGETS:
     widget = widgets[key]
     w, h = widget['width'], widget['height']
@@ -276,6 +278,11 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     result.setdefault(field, default)
   for key in set(metadata['widgets']) - set(value['widgets']):
     result['widgets'][key] = dict(metadata['widgets'][key]['default'])
+    if key == ENGINE_WIDGET:
+      # Older layouts keep the engine widget stacked above their own turn card.
+      card = value['widgets'].get(NAV_CARD)
+      if type(card) is dict and all(type(card.get(field)) in (int, float) for field in ('x', 'y')):
+        result['widgets'][key].update(x=card['x'], y=card['y'] - metadata['widgets'][key]['height'] - ENGINE_STACK_GAP)
   if 'widgetOrder' in value:
     order = value['widgetOrder']
     if type(order) is list:
@@ -502,7 +509,7 @@ def projection_customization(document, base_customization):
   shifts = {'current_speed': ((width - 1860) / 2, 0),
             MODE_WIDGET: ((width - 1860) / 2, 0),
             CLOCK_WIDGET: ((width - 1860) / 2, 0),
-            ENGINE_WIDGET: ((width - 1860) / 2, 0),
+            ENGINE_WIDGET: (width - 1860, 0),
             'steering_wheel': (width - 1860, 0), 'driver_monitor': (0, height - 1080),
             NAV_CARD: (width - 1860, 0), NAV_MAP: (width - 1860, 0)}
   native = PROFILES['large']['widgets']

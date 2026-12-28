@@ -211,7 +211,8 @@ for _profile, _geometry in {"large": (280, 100, 640, 540), "compact": (112, 48, 
   PROFILES[_profile]["widgets"][WEATHER_WIDGET] = _weather_widget
 
 ENGINE_WIDGET = "engine_info"
-for _profile, _geometry in {"large": (340, 116, 640, 660), "compact": (150, 50, 180, 120)}.items():
+# Large default sits directly above the turn card (1230, 355) with a 10 px gap; the AA layout stacks it the same way.
+for _profile, _geometry in {"large": (340, 116, 1230, 229), "compact": (150, 50, 180, 120)}.items():
   _engine_widget = _widget("Engine", ENGINE_WIDGET, *_geometry)
   _engine_widget["default"]["enabled"] = True  # the owner asked for it on the Android Auto screen (2026-12-28)
   _engine_widget["note"] = "Engine speed, instantaneous mpg and the lockup clutch. Display only."

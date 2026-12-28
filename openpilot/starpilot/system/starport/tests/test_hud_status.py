@@ -178,7 +178,8 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
 
 @pytest.mark.parametrize('changes,text', [
   ({'lead': 36.0}, 'Car 1.2s 42⛽\u00a0'), ({}, 'Cruising 42⛽\u00a0'), ({'lead': 15.0}, 'Close 0.5s'),
-  ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, hs.OFF),
+  ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING), ({'enabled': False, 'long_active': False, 'lat_active': False}, 'Off 42⛽\u00a0'),
+  ({'long_active': False}, 'LKAS 42⛽\u00a0'), ({'long_active': False, 'gas': True}, hs.GAS), ({'long_active': False, 'lat_active': False}, hs.PAUSED),
 ])
 def test_economy_goes_after_the_car_ahead_and_fits(changes, text):
   out = run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', **changes)['road']
@@ -234,6 +235,9 @@ def test_the_locked_gear_is_the_last_character():
   assert out == 'Car 1.2s 42⛽*'
   assert run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', locked=True)['road'] == 'Cruising 42⛽*'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True)['road'] == 'Cruising *'
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', locked=True, long_active=False)['road'] == 'LKAS 42⛽*'
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='42⛽', locked=True, enabled=False, long_active=False, lat_active=False)['road'] == 'Off 42⛽*'
+  assert run(hs.DriveStatus(), 100.0, 3.0, economy='⚡', locked=False, long_active=False)['road'] == 'LKAS ⚡\u00a0'
   assert run(hs.DriveStatus(), 100.0, 3.0, locked=True, a_target=-1.0, source='e2e')['road'] == hs.SLOWING
   one = {**BASE, 'lead': 36.0, 'economy': '42⛽'}
   assert status.update(103.25, **one)['road'].endswith('*')  # one odd sample changes nothing

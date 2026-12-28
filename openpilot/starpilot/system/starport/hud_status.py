@@ -17,7 +17,7 @@ from openpilot.starpilot.ui.onroad_drive_notes import CAR_AHEAD, STOP, SLOWING a
 
 # The 2018 Accord's windshield display cut "Car 1.3s 27mpg*" to "Car 1.3s 27mp" (2026-12-27); its instrument panel shows two more.
 WIDTH = 13
-OFF, GAS, STEERING_ONLY, PAUSED = "Openpilot off", "Gas override", "Steering only", "Paused"
+OFF, GAS, STEERING_ONLY, PAUSED = "Off", "Gas override", "LKAS", "Paused"  # short, so the mpg and gear sign fit after them
 STOPPED, STOPPING = "Stopped", "Stopping"
 SLOW_LEAD, SLOWING, CLOSE, FOLLOWING, CRUISING = "Slow for car", "Slowing", "Close", "Car", "Cruising"
 LOCKED = "*"  # the engine drives the wheels directly; plain until a gear sign is seen to work on the car (hud_symbols.py)
@@ -129,8 +129,8 @@ class DriveStatus:
     seconds = self._seconds(now_s, speed)
     lock = self._lock(now_s, locked)
     shown = self._text + (seconds if self._text in (FOLLOWING, CLOSE) else '')
-    if self._text in (FOLLOWING, CRUISING) and (economy or self._locked):
-      shown += f' {economy}{lock}'  # Car 1.2s 42(pump)*
+    if self._text in (FOLLOWING, CRUISING, STEERING_ONLY, OFF) and (economy or self._locked):
+      shown += f' {economy}{lock}'  # Car 1.2s 42(pump)*, LKAS 42(pump)*, Off 42(pump)*
     return {'state': 'guiding', 'road': shown, 'type': 'continue', 'modifier': 'straight', 'distance': max(distance or 0.0, 0.0)}
 
 

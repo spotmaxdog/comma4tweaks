@@ -8,7 +8,7 @@ This repository is the public backup of one owner's custom openpilot branches. I
 
 ## TL;DR — how this changes openpilot
 
-A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A radar harness, openpilot longitudinal), on top of Biscuit-Labs' StarPilot-based openpilot. Newest branch: **`accord-downhill-taps`** (the main line is `next-20261228`). Compared with upstream openpilot, the owner's branches change it like this:
+A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A radar harness, openpilot longitudinal), on top of Biscuit-Labs' StarPilot-based openpilot. Start from **`next-20261228`**, the main line. (`accord-downhill-taps` adds one undriven brake change and is not recommended.) Compared with upstream openpilot, the owner's branches change it like this:
 
 **Driving — gas, brakes and following (Accord Hybrid on the Bosch-A harness)**
 
@@ -16,7 +16,7 @@ A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A 
 - **Steady throttle behind a radar lead** — one slow gas instead of pulsing between coast and push; a slowing lead cuts the gas; no push after a hold releases.
 - **Calmer following** — chosen gaps 0.9 / 1.2 / 1.5 s at highway speed; coast first for a far, slower car; the chosen gap wins over the model's mild request.
 - **Coast instead of a light brake** — a brake request the brakes can't give softly becomes a zero-torque coast; one short brake dip during a lane change on an empty road.
-- **Downhill brake taps become a coast; shallow brakes ramp in** (`accord-downhill-taps` only) — a brake request needs a real decel plan; −0.40 to −1.05 m/s² ramps in like the regen paddle.
+- **Downhill brake taps become a coast; shallow brakes ramp in** (`accord-downhill-taps` only; **never installed or driven, not recommended**: the ramp could soften real braking) — a brake request needs a real decel plan; −0.40 to −1.05 m/s² ramps in like the regen paddle.
 - **Stop safety** — stops about 5 m behind a stopped lead; an 8 s standstill auto-resume window; creep braking so the hybrid doesn't crawl into the car ahead; queue move-up keeps the stop line; a stop latch.
 - **Hard-braking lead fixes** — uses the nearer of the model's and the radar's forecast; plans from the real speed while braking; brake-onset relief fades behind an urgent lead; an emergency brake builds at 10 m/s³ at most when there is time to spare.
 - **Traffic personality** — a fourth distance-button personality: shorter low-speed gap, gap filling, quicker gas.
@@ -42,7 +42,7 @@ A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A 
 
 - Parked HUD symbol test, hybrid CAN analysis tools, intersection log, hill-preview daemon (grade ahead from a ground map), declutch learning, read-only hybrid UDS logger (`hybrid_uds_logger.py`), power-split calculation (`power.py`).
 
-Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small subset of the fixes, and other cars behave like upstream. Almost everything is pure Python plus tests; the one exception is the hybrid UDS logger's narrow, read-only allowlist in the Honda panda safety table (`opendbc_repo/opendbc/safety/modes/honda.h`) and pandad's XCP TX channel (C++) — see [Do you need to compile?](#do-you-need-to-compile). Many features are marked *simulated only*; the newest tip was installed on the owner's comma on 2026-12-29, and the downhill brake-tap change has not been driven yet.
+Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small subset of the fixes, and other cars behave like upstream. Almost everything is pure Python plus tests; the one exception is the hybrid UDS logger's narrow, read-only allowlist in the Honda panda safety table (`opendbc_repo/opendbc/safety/modes/honda.h`) and pandad's XCP TX channel (C++) — see [Do you need to compile?](#do-you-need-to-compile). Many features are marked *simulated only*; the code of `next-20261228` was installed on the owner's comma on 2026-12-29; the extra brake change on `accord-downhill-taps` has never been installed or driven.
 
 ---
 
@@ -74,9 +74,9 @@ Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small sub
 ## Read this first
 
 - **What it is.** Eighteen branches of custom work on top of [`Biscuit-Labs/openpilot`](https://github.com/Biscuit-Labs/openpilot) (branch `Honda-ATM-Testing`), mostly tuning for one car: a 2018–22 Honda Accord Hybrid on the classic Bosch-A radar harness with openpilot longitudinal. Most features are gated to that car; a few apply to any verified Bosch-A Honda; everything else behaves like upstream.
-- **What it is not.** A supported release, or affiliated with comma.ai, StarPilot or Biscuit-Labs. It was tuned on one car to one driver's taste; many features are marked *simulated only*, the newest tip was installed on the owner's comma on 2026-12-29, and the downhill brake-tap change has not been driven yet. You are the driver: openpilot is a Level 2 driver-assistance system and you stay responsible for the car.
+- **What it is not.** A supported release, or affiliated with comma.ai, StarPilot or Biscuit-Labs. It was tuned on one car to one driver's taste; many features are marked *simulated only*, the code of `next-20261228` was installed on the owner's comma on 2026-12-29; the extra brake change on `accord-downhill-taps` has never been installed or driven. You are the driver: openpilot is a Level 2 driver-assistance system and you stay responsible for the car.
 - **What changed.** Mostly pure Python plus tests, Param keys in `openpilot/common/params_keys.h`, and the adapted-file pin in `openpilot/starpilot/longitudinal/upstream/provenance.json`. Nothing under `panda/`; the one safety change is a read-only UDS allowlist in `opendbc_repo/opendbc/safety/modes/honda.h` (with `openpilot/selfdrive/pandad/xcp_tx_channel.h`, C++) for the hybrid UDS logger — see [Safety code](#building-and-the-build-receipt).
-- **Where the code is.** The default branch `main` holds only `LICENSE` and this README. The code is in the branches — start with `accord-downhill-taps` (the newest tip) or `next-20261228` (one commit earlier).
+- **Where the code is.** The default branch `main` holds only `LICENSE` and this README. The code is in the branches — start with `next-20261228`. `accord-downhill-taps` is the same code plus one undriven brake change; do not install it.
 - **Commit IDs differ.** Before publishing, the owner's commit e-mails — and the `Claude <noreply@anthropic.com>` author on some upstream commits — were rewritten to `terry@localhost`. Almost every commit after 2026-10-28 therefore has a different hash here, upstream ones included; only the first 99 commits (2026-10-17 → 10-28) keep their upstream hashes. **Identify commits by branch, date, subject and path — never by a SHA copied from somewhere else.**
 
 ---
@@ -103,8 +103,8 @@ Newest and most useful first. "Build from it?" is the short answer; details foll
 
 | Branch | Tip date | Status | Base | What it is | Build from it? |
 | --- | --- | --- | --- | --- | --- |
-| **`accord-downhill-taps`** | 2026-12-29 | **active — newest tip** | `next-20261228` + 1 commit | The whole Accord work plus the downhill brake-tap / paddle-ramp fix, the engine widget, the HUD engine speed and gear, and the hybrid UDS logger. Installed on the owner's comma 2026-12-29; the downhill brake-tap change not yet driven. | **Yes — recommended.** |
-| **`next-20261228`** | 2026-12-29 | **active** | upstream `Honda-ATM-Testing` + merges up to 2026-12-27 | The main Accord line: Drive with Load, lead hold, stop safety, Traffic personality, UI widgets, engine widget, HUD, StarPort fixes, hybrid UDS logger. | Yes (the same minus the downhill brake-tap fix). |
+| **`accord-downhill-taps`** | 2026-12-29 | experimental — never driven | `next-20261228` + 1 commit | The same as `next-20261228` plus the downhill brake-tap / shallow brake ramp change. Never installed or driven; the ramp was later removed because it could soften real braking. | **No** — use `next-20261228`. |
+| **`next-20261228`** | 2026-12-29 | **active — main line** | upstream `Honda-ATM-Testing` + merges up to 2026-12-27 | The main Accord line: Drive with Load, lead hold, stop safety, Traffic personality, UI widgets, engine widget, HUD, StarPort fixes, hybrid UDS logger. | **Yes — recommended.** |
 | `next-20261227-noclose` | 2026-12-27 | checkpoint | `next-20261227` − close-up | Accord work + Traffic + FarCoast, without the Dec 28 changes. | Only for the pre-Dec-28 state. |
 | `next-20261227` | 2026-12-27 | superseded | `nav-hold-20261227` | First Traffic + FarCoast, plus a dropped "close up to the gap" experiment. | No — use `noclose` or newer. |
 | `nav-hold-20261227` | 2026-12-27 | checkpoint | `hud-mpg-20261227` | Turn card / route line held through GPS gaps; HUD fitted to 13 characters. | No — history. |
@@ -137,16 +137,18 @@ drive-with-load (12-14) → dwl-integrate (12-14) → starport-aa-fixes (12-15) 
 
 ## The active branches
 
-### `accord-downhill-taps` — the newest tip (recommended)
+### `accord-downhill-taps` — one undriven brake change (not recommended)
 
-`next-20261228` plus one commit: *"Accord: downhill brake taps are a coast, and shallow brake requests ramp in like the regen paddle"* (2026-12-28). **Installed on the owner's comma on 2026-12-29 (device commit `ad3737d5`, same changes); the downhill brake-tap change itself has not been driven yet.**
+`next-20261228` plus one commit: *"Accord: downhill brake taps are a coast, and shallow brake requests ramp in like the regen paddle"* (2026-12-28). **Never installed on the owner's comma and never driven.**
+
+> **Warning.** This branch still contains the shallow brake ramp described below. The owner later removed that ramp from their own working copy, because it could make a real brake softer when an eased brake deepened again (up to 0.59 m/s² softer, for up to 1.5 s). That removal is not published here. Use [`next-20261228`](#next-20261228--the-main-accord-line), which never had the ramp.
 
 - **Downhill brake taps become a coast.** A brake request used to add the brake bit, brake lights, a 1.5 s hold and a release gas ramp for the same decel the coast already gives — and on a descent the hill term alone was tripping it. Now the brake edge starts only when the planner asks for at least **0.02 m/s²** of decel (`BOSCH_A_BRAKE_PLAN_MIN`, `BoschABrakeEdge(plan_min=…)` in `opendbc_repo/opendbc/car/honda/bosch_longitudinal.py`). Accord only; other Bosch-A cars keep the old rule.
 - **Shallow brake requests ramp in like the regen paddle.** For a new brake onset with a request between **−1.05 and −0.40 m/s²** (above 3 m/s, not stopping, not a hard lead), `ShallowBrakeRamp` starts at `max(request, −0.45)` and ramps at **0.6 m/s²/s** toward the request; deeper, urgent or low-speed requests pass through in full. It only shapes `ACCEL_COMMAND` on the Accord.
 
 **Files and tests:** `opendbc_repo/opendbc/car/honda/bosch_longitudinal.py` and `opendbc_repo/opendbc/car/honda/tests/test_bosch_longitudinal.py`, `test_bosch_coast.py`, `test_bosch_joint_hold.py`. No new Params keys.
 
-**How to use:** take this branch as your base. On `next-20261228`, cherry-pick the single commit (or copy the diff and tests). Inert on a non-Accord Bosch-A Honda.
+**How to use:** for reading only. Do not install it, and do not cherry-pick the commit as it stands. Inert on a non-Accord Bosch-A Honda.
 
 **The 13 commits newest on both active branches** (2026-12-28 17:23 → 2026-12-29 07:57) are described once, under [`next-20261228`](#next-20261228--the-main-accord-line) below: the HUD engine speed and gear with a one-update-a-second cadence, the engine widget with its power split, and the read-only hybrid UDS logger with its panda safety allowlist.
 
@@ -215,11 +217,11 @@ The owner's daily-driver Accord Hybrid line as of 2026-12-29: upstream `Honda-AT
 
 - **Stale native Params library.** The committed `libparams_c.so` does not contain the seven owner appearance keys; the owner's code reads/writes those Param files directly (`appearance_preferences.read_visibility`, `saved_document.commit_exact`). If you add a key and use `Params.get/put`, rebuild `libparams_c.so` (`./build --params`) and commit it.
 - **Stale build receipt on every owner branch.** On the active branches the last refresh was an upstream merge on 2026-12-26; older branches were refreshed 2026-12-11 → 12-24; owner commits after the refresh changed protected files. Refresh on yours; a stale receipt is slower, never unsafe.
-- **Simulated-only features.** Most Drive with Load, lead-hold, far-coast, hill-preview, mild-brake, lane-change-dip, Traffic and stop-gap logic says *simulated only / replayed only* in the commit messages. `accord-downhill-taps`'s downhill brake-tap change has not been driven yet.
-- **Safety and C++ change, no binaries committed.** The 2026-12-28/29 hybrid UDS commits edit `opendbc_repo/opendbc/safety/modes/honda.h` (panda safety) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). The binaries are **not** committed on these branches; the owner's comma built them natively on the device (`./build`). A fresh clone on a comma or a laptop build needs a full build before the logger can send anything — and a safety change means taking on the full safety qualification (`docs/SAFETY.md`).
+- **Simulated-only features.** Most Drive with Load, lead-hold, far-coast, hill-preview, mild-brake, lane-change-dip, Traffic and stop-gap logic says *simulated only / replayed only* in the commit messages. The extra brake change on `accord-downhill-taps` has never been installed or driven.
+- **Safety and C++ change, no binaries committed.** The 2026-12-28/29 hybrid UDS commits edit `opendbc_repo/opendbc/safety/modes/honda.h` (panda safety) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). The binaries are **not** committed on these branches; on the owner's comma only the two affected targets were built, with SCons on the device: `openpilot/selfdrive/pandad/pandad` and `panda/board/obj/panda_h7.bin.signed`. A fresh clone on a comma or a laptop build needs a full build before the logger can send anything — and a safety change means taking on the full safety qualification (`docs/SAFETY.md`).
 - **Owner-specific numbers.** The 1.025 set-speed factor is for the owner's tires; the HUD width and texts fit a 2018 Accord; mpg is not compared with the dash; the `*` lockup sign is unverified; the power split uses a 0.333 m wheel radius, 3.00 N/Nm and an estimated 2.9 kW per L/h (about 31 % efficiency); the engine widget's 0–60 kW full bar matches the 61 kW peak seen on route 51.
 - **Upstream code inside the branch** (angle mode, `HondaEpsQuickUnwind`, XCP/radar lead gate, card control settings, AOL late source hold, Galaxy drives) came through upstream merges.
-- **Test reports in the newest commits:** `test_honda` 974 passed and MISRA passed; 55 hybrid UDS logger tests; the engine widget and projection layout tests passed on the laptop (240) and on the comma (99). The full suite last ran on 2026-12-28: 23,019 passed with one known pre-existing failure (`test_control_cycle_timing`) and 17 `projection_menu` AF_UNIX path-length errors that pass with a short results path.
+- **Test reports in the newest commits:** `test_honda` 974 passed and MISRA passed; 55 hybrid UDS logger tests; an earlier version of the engine widget (before its bars) passed 240 related tests on the laptop and 99 on the comma; those counts do not cover the newest widget commits. The full suite last ran on 2026-12-28: 23,019 passed with one known pre-existing failure (`test_control_cycle_timing`) and 17 `projection_menu` AF_UNIX path-length errors that pass with a short results path.
 
 **How to build from it:** branch from it; or cherry-pick the owner commits (author `terry`/`Ubuntu`/`Claude`, 2026-12-12 → 2026-12-29) onto a newer upstream `Honda-ATM-Testing`, taking the opendbc files first (`bosch_longitudinal.py`, `bosch_dwl.py`, `bosch_lead_hold.py`, `bosch_mild_brake.py`, `bosch_lane_change_dip.py`, `bosch_resume_window.py`, `bosch_creep_approach.py`, `bosch_low_speed_brake.py`, `brake_onset.py`, `set_speed.py`, `hill_preview.py`), then the planner files, then the card/selfdrived hooks, Params, and UI/StarPort. Run the tests listed in the [LLM file map](#for-an-llm-working-in-this-repository) and create the `/data` flag files you want.
 
@@ -250,7 +252,7 @@ Every one is an ancestor of the active branches (or a side line whose kept parts
 
 ## Build your own
 
-Checked against `accord-downhill-taps` (2026-12-29). Anything from general openpilot practice rather than this repo is marked **(not in this repo)**.
+Checked against the 2026-12-29 branches. Anything from general openpilot practice rather than this repo is marked **(not in this repo)**.
 
 ### Do you need to compile?
 
@@ -263,7 +265,7 @@ The fork ships a `prebuilt` marker and committed ARM64 binaries, so the comma do
 | `openpilot/common/params_keys.h` (new key) | **Partially**: `./build --params` rebuilds `libparams_c.so`; commit it | `python3 tools/laptop_device_build/validate_params_registry.py .` |
 | C/C++/SCons, `panda/`, `opendbc_repo/opendbc/safety/`, `selfdrive/pandad/*.h`, `.capnp`, models | **Full build** (`./build`, laptop ARM64 container or on the comma) and commit the binaries | Refresh `prebuilt.json` after; never weaken safety code (`docs/SAFETY.md`). The 2026-12-28/29 hybrid UDS commits are in this row and their binaries are **not** committed |
 
-The owner's own commits are pure Python plus tests and test data, the `params_keys.h` keys and the `provenance.json` pin — **except the 2026-12-28/29 hybrid UDS commits**, which change `opendbc_repo/opendbc/safety/modes/honda.h` (compiled into the panda firmware) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). Those need a full build: `./build --panda` for the safety firmware and `./build` for pandad (the owner ran `./build` natively on the comma). The other native files that differ on the active branches arrived through upstream merges.
+The owner's own commits are pure Python plus tests and test data, the `params_keys.h` keys and the `provenance.json` pin — **except the 2026-12-28/29 hybrid UDS commits**, which change `opendbc_repo/opendbc/safety/modes/honda.h` (compiled into the panda firmware) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). Those need a full build: `./build --panda` for the safety firmware and `./build` for pandad (the owner did not run `./build`; they built just the `pandad` and `panda_h7.bin.signed` SCons targets on the comma). The other native files that differ on the active branches arrived through upstream merges.
 
 ### Prerequisites
 
@@ -293,10 +295,10 @@ In tests, `CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), []
 git clone --branch Honda-ATM-Testing --single-branch https://github.com/Biscuit-Labs/openpilot.git
 cd openpilot && git checkout -b my-build
 
-# The owner's newest work (second remote)
+# The owner's main line (second remote)
 git remote add tweaks https://github.com/spotmaxdog/comma4tweaks.git
-git fetch tweaks accord-downhill-taps next-20261228
-git checkout -b my-build tweaks/accord-downhill-taps
+git fetch tweaks next-20261228
+git checkout -b my-build tweaks/next-20261228
 ```
 
 Dependencies (`opendbc_repo`, `panda`, `msgq_repo`, `rednose_repo`, `teleoprtc_repo`, `tinygrad_repo`, `mapd_repo`, `jetlink_repo`) are **vendored folders, not submodules** — no `--recursive`, and never add a gitlink (the updater and `tools/vendor/check.py` reject it). `upstream-sync.json` pins each one. A single-branch clone is what the device installer does; add a branch later with `git remote set-branches --add origin <branch> && git fetch origin <branch>`.
@@ -387,15 +389,15 @@ Most tests are pure Python with synthetic inputs and need no car; some need nati
 
 ### Recipe: create your own branch
 
-1. **Fork** `Biscuit-Labs/openpilot` (clean base) or push to any GitHub repo you own. Base: `Honda-ATM-Testing` (upstream) or `accord-downhill-taps` (**recommended for an Accord Hybrid**).
+1. **Fork** `Biscuit-Labs/openpilot` (clean base) or push to any GitHub repo you own. Base: `Honda-ATM-Testing` (upstream) or `next-20261228` (**recommended for an Accord Hybrid**).
 2. **Clone and branch:**
    ```bash
    git clone https://github.com/<you>/openpilot.git && cd openpilot
    git remote add upstream https://github.com/Biscuit-Labs/openpilot.git
    git remote add tweaks https://github.com/spotmaxdog/comma4tweaks.git
    git fetch upstream Honda-ATM-Testing
-   git fetch tweaks accord-downhill-taps
-   git checkout -b my-feature tweaks/accord-downhill-taps     # or upstream/Honda-ATM-Testing
+   git fetch tweaks next-20261228
+   git checkout -b my-feature tweaks/next-20261228     # or upstream/Honda-ATM-Testing
    ```
 3. **Change the right files** (file map at the bottom), keep the car gate, prefer a new module or a subclass over editing a pinned upstream file.
 4. **Add tests** next to the code; run `./dev pytest <file>` then `./test`.
@@ -414,8 +416,8 @@ Most tests are pure Python with synthetic inputs and need no car; some need nati
 
 ### Pulling in the owner's changes
 
-- **Whole branch:** `git merge tweaks/accord-downhill-taps` brings every owner feature and the upstream merges it contains. Expect conflicts in `params_keys.h`, `appearance_owner.py` and the longitudinal files.
-- **One feature:** find commits by date, subject and path — `git log --oneline tweaks/accord-downhill-taps -- <path>`, or `git log --author=terry --author=Claude --author=Ubuntu --since=2026-12-12 tweaks/accord-downhill-taps` — then `git cherry-pick <commit>`. **Never cherry-pick by a SHA copied from this GitHub repo into another clone** (the e-mail rewrite changed the hashes).
+- **Whole branch:** `git merge tweaks/next-20261228` brings every owner feature and the upstream merges it contains. Expect conflicts in `params_keys.h`, `appearance_owner.py` and the longitudinal files.
+- **One feature:** find commits by date, subject and path — `git log --oneline tweaks/next-20261228 -- <path>`, or `git log --author=terry --author=Claude --author=Ubuntu --since=2026-12-12 tweaks/next-20261228` — then `git cherry-pick <commit>`. **Never cherry-pick by a SHA copied from this GitHub repo into another clone** (the e-mail rewrite changed the hashes).
 - After any merge or cherry-pick: resolve `params_keys.h` by hand, rebuild `libparams_c.so` if you added keys, refresh `prebuilt.json`, run `./test`.
 
 ### Pitfalls
@@ -436,7 +438,7 @@ Most tests are pure Python with synthetic inputs and need no car; some need nati
 | Task | Command |
 | --- | --- |
 | Clone upstream branch | `git clone --branch Honda-ATM-Testing --single-branch https://github.com/Biscuit-Labs/openpilot.git` |
-| Fetch the owner's branch | `git remote add tweaks https://github.com/spotmaxdog/comma4tweaks.git && git fetch tweaks accord-downhill-taps` |
+| Fetch the owner's branch | `git remote add tweaks https://github.com/spotmaxdog/comma4tweaks.git && git fetch tweaks next-20261228` |
 | Validate vendored deps | `python3 tools/vendor/check.py --revision HEAD` |
 | Focused / full tests | `./test` / `./test --full [--download]` |
 | One test file | `./dev pytest <path> -q` |
@@ -470,7 +472,7 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 
 **Facts**
 
-- `main` = `LICENSE` + this README. Code is in the branches; `accord-downhill-taps` is the tip, `next-20261228` one commit behind. The owner's branches are one linear chain ([Branch map](#branch-map)).
+- `main` = `LICENSE` + this README. Code is in the branches; `next-20261228` is the branch to build from; `accord-downhill-taps` is one commit ahead with an undriven brake change that is not recommended. The owner's branches are one linear chain ([Branch map](#branch-map)).
 - This repo is a backup of a clone of `Biscuit-Labs/openpilot`; commit e-mails were rewritten to `terry@localhost`, so **hashes here differ from upstream and from the original clone** (almost every commit after 2026-10-28). Identify commits by branch, date, subject and path.
 - **Owner commits** = author `terry`, `Ubuntu` or `Claude` with e-mail `terry@localhost`, dates 2026-12-12 → 2026-12-29, **not** brought in by an upstream merge. The rewrite also turned 33 earlier upstream `Claude <noreply@anthropic.com>` commits and 10 upstream "Honda XCP Anchor-Only" commits (2026-12-21) into `Claude <terry@localhost>`, so author + date alone over-counts (132 on `accord-downhill-taps` instead of about 122: 114 main line + 8 braking side line). "Merge pull request #NNN …" and "Merge … (build receipt regenerated)" by upstream authors are upstream code.
 - History is a snapshot import: Biscuit-Labs' root commit (2026-10-17) imports StarPilot 7.0; `upstream-sync.json` pins the commaai baseline `ad4c9cdf1857034bb06c12e4b0cfba093e6ae3d6` (not an object here). Do not rebase onto commaai history.
@@ -487,7 +489,7 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 7. Params: add the key to `openpilot/common/params_keys.h` **and** rebuild `libparams_c.so` (`./build --params`), or reading it throws `UnknownKeyName`. Without a rebuild, follow the owner's pattern (`params.get_param_path(key)` + `saved_document.commit_exact`).
 8. Finish with the receipt: `python3 openpilot/common/prebuilt_manifest.py .`, commit only `prebuilt.json` as the last commit, check `tools/ci/check_prebuilt_receipt.py --revision HEAD`.
 9. Python 3.12 only; no packages beyond `pyproject.toml`/`uv.lock`.
-10. Say whether a change is static-only, replay-tested, simulated or road-driven. Many owner commits are *simulated only*; the newest tip is installed on the owner's comma (2026-12-29) and the downhill brake-tap change has not been driven yet.
+10. Say whether a change is static-only, replay-tested, simulated or road-driven. Many owner commits are *simulated only*; the code of `next-20261228` was installed on the owner's comma on 2026-12-29; the extra brake change on `accord-downhill-taps` has never been installed or driven, and its shallow ramp could soften real braking.
 
 **File map (where a change goes)**
 
@@ -508,9 +510,9 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 - A feature's code: `git show <branch>:<path>` or `git log --oneline <branch> -- <path>`.
 - Tests: the matching `tests/test_<name>.py`; run `./dev pytest <path> -q` (needs `./tools/op.sh setup`).
 - Receipt state: `python3 tools/ci/check_prebuilt_receipt.py --revision <branch>`.
-- Do not invent file paths, Param names or Galaxy labels; everything cited here exists at `accord-downhill-taps`.
+- Do not invent file paths, Param names or Galaxy labels; everything cited here exists at `next-20261228`, except the brake change described under `accord-downhill-taps`.
 
-**Building for someone else's car:** check the gate first. If it is not a 10th-gen Accord Hybrid on the Bosch-A harness with openpilot longitudinal, the Accord features are inert by design — say so (a non-Accord Bosch-A Honda gets only the subset above). If it is that car, branch from `accord-downhill-taps`, remove what they don't want (features are grouped by file), keep the gates, refresh `prebuilt.json`, run the tests, install via [Install on the comma](#install-on-the-comma).
+**Building for someone else's car:** check the gate first. If it is not a 10th-gen Accord Hybrid on the Bosch-A harness with openpilot longitudinal, the Accord features are inert by design — say so (a non-Accord Bosch-A Honda gets only the subset above). If it is that car, branch from `next-20261228`, remove what they don't want (features are grouped by file), keep the gates, refresh `prebuilt.json`, run the tests, install via [Install on the comma](#install-on-the-comma).
 
 ---
 

@@ -1,4 +1,5 @@
-"""Local non-cereal channel that carries xcpd's XCP request frames to pandad.
+"""Local non-cereal channel that carries xcpd's XCP request frames (and the hybrid UDS logger's Mode 22 requests)
+to pandad.
 
 msgq allows one publisher per endpoint and card already publishes `sendcan`, so xcpd cannot publish there.
 xcpd instead sends each frame as one AF_UNIX datagram; pandad (selfdrive/pandad/xcp_tx_channel.h) receives it
@@ -17,6 +18,11 @@ import time
 # Must equal XCP_CTO / XCP_BUS in xcp_radar_logger.py (a test asserts it).
 XCP_CTO = 0x1EC00079
 XCP_BUS = 1
+# Read-only UDS Mode 22 targets on the same channel (must equal UDS_TX_BATT / UDS_TX_PCM in xcp_tx_channel.h).
+UDS_TX_BATT = 0x18DA01F1  # HV battery ECU; replies arrive on 0x18DAF101
+UDS_TX_PCM = 0x18DA0EF1   # PCM; replies arrive on 0x18DAF10E
+UDS_BUS = XCP_BUS
+ALLOWED_TX_ADDRS = (XCP_CTO, UDS_TX_BATT, UDS_TX_PCM)
 
 _MAGIC = b"XTX1"
 _FMT = "<4sQIBB8s"
@@ -97,7 +103,7 @@ class XcpTxReceiver:
           self.dropped += 1
           continue
         magic, mono_ns, addr, bus, dlen, data = struct.unpack(_FMT, pkt)
-        if magic != _MAGIC or dlen > 8 or (addr, bus) != (XCP_CTO, XCP_BUS) or now - mono_ns > _STALE_NS or mono_ns - now > _FUTURE_NS:
+        if magic != _MAGIC or dlen > 8 or addr not in ALLOWED_TX_ADDRS or bus != XCP_BUS or now - mono_ns > _STALE_NS or mono_ns - now > _FUTURE_NS:
           self.dropped += 1
           continue
         out.append((addr, data[:dlen], bus))

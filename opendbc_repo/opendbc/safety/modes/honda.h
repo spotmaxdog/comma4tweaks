@@ -922,6 +922,18 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // Read-only hybrid UDS diagnostics on bus 1: HV battery ECU (0x18DA01F1) and PCM (0x18DA0EF1).
+  // Only Mode 22 (read data by identifier) single-frame requests, ISO-TP flow control (CTS) and
+  // exact tester present may be sent; session/security control, writes and resets are rejected.
+  if ((msg->addr == 0x18DA01F1U) || (msg->addr == 0x18DA0EF1U)) {
+    bool mode22_read = (msg->data[0] == 0x03U) && (msg->data[1] == 0x22U);
+    bool flow_control_cts = (msg->data[0] == 0x30U);
+    bool tester_present = GET_BYTES_64_LE(msg, 0, 8) == 0x0000000000803E02ULL;
+    if (!(mode22_read || flow_control_cts || tester_present)) {
+      tx = false;
+    }
+  }
+
   if (msg->addr == 0x200U) {
     tx = tx && honda_interceptor_tx(msg);
   }
@@ -1057,6 +1069,8 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x33DB, 0, 8, .check_relay = true},
     {0x16F118F0, 0, 8, .check_relay = false},
     {0x1EC00079, 1, 8, .check_relay = false},
+    {0x18DA01F1, 1, 8, .check_relay = false},  // HV battery ECU Mode 22 reads (hybrid UDS logger)
+    {0x18DA0EF1, 1, 8, .check_relay = false},  // PCM Mode 22 reads (hybrid UDS logger)
   };
 
   // Bosch w/ gas and brakes
@@ -1074,6 +1088,8 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x18DAB0F1, 1, 8, .check_relay = false},
     {0x16F118F0, 0, 8, .check_relay = false},
     {0x1EC00079, 1, 8, .check_relay = false},
+    {0x18DA01F1, 1, 8, .check_relay = false},  // HV battery ECU Mode 22 reads (hybrid UDS logger)
+    {0x18DA0EF1, 1, 8, .check_relay = false},  // PCM Mode 22 reads (hybrid UDS logger)
   };
 
   static const CanMsg HONDA_MVL_STOCK_TX_MSGS[] = {

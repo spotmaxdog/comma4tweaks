@@ -215,7 +215,7 @@ ENGINE_WIDGET = "engine_info"
 for _profile, _geometry in {"large": (340, 116, 1230, 229), "compact": (150, 50, 180, 120)}.items():
   _engine_widget = _widget("Engine", ENGINE_WIDGET, *_geometry)
   _engine_widget["default"]["enabled"] = True  # the owner asked for it on the Android Auto screen (2026-12-28)
-  _engine_widget["note"] = "Engine speed, instantaneous mpg and the lockup clutch. Display only."
+  _engine_widget["note"] = "Engine speed, instantaneous mpg, the lockup clutch and the engine/battery power split. Display only."
   PROFILES[_profile]["widgets"][ENGINE_WIDGET] = _engine_widget
 
 NAV_CARD_WIDGET, NAV_MAP_WIDGET = "nav_card", "nav_map"

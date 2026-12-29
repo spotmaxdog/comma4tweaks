@@ -20,6 +20,19 @@ CHARGE_COLOR = (159, 240, 196, 255)  # #9ff0c4: the motor charges the battery or
 TRACK_COLOR = (255, 255, 255, 26)
 
 
+def rpm_text(rpm: float | None) -> str:
+  if rpm is None or not math.isfinite(rpm):
+    return "\u2014 rpm"
+  return f"{min(int(round(rpm / 10.0)) * 10, 9990)} rpm"
+
+
+def kw_text(kw: float | None, signed: bool = False) -> str:
+  if kw is None or not math.isfinite(kw):
+    return "\u2014 kW"
+  whole = int(round(kw))
+  return "0 kW" if whole == 0 else f"{whole:+d} kW" if signed else f"{whole} kW"
+
+
 def mpg_text(mpg: str) -> str:
   if not mpg:
     return "\u2014 mpg"
@@ -54,12 +67,12 @@ def draw_gear(cx: float, cy: float, radius: float, color: rl.Color) -> None:
                     rl.Vector2(cx + ca * radius, cy + sa * radius), max(2.0, radius * 0.36), color)
 
 
-def draw_bars(left: float, y: float, width: float, height: float, large: bool,
+def draw_bars(fonts, left: float, y: float, width: float, height: float, large: bool, color: rl.Color,
               rpm: float | None, engine_kw: float | None, electric_kw: float | None) -> None:
-  """Three bars along the bottom: engine speed (purple), the engine (orange, grows right from the left), and the battery (grows right when assisting, left when charging or regening)."""
-  bar_h = 16 if large else 3
-  gap = 6 if large else 2
-  bottom = 10 if large else 3
+  """Three bars along the bottom: engine speed (purple), the engine (orange, grows right from the left), and the battery (grows right when assisting, left when charging or regening). The large widget writes each value inside its bar, right-justified."""
+  bar_h = 28 if large else 3
+  gap = 8 if large else 2
+  bottom = 12 if large else 3
   left_i, w_i = int(round(left)), int(round(width))
   mid_i = left_i + w_i // 2
   battery_y = int(round(y + height - bottom - bar_h))
@@ -85,6 +98,17 @@ def draw_bars(left: float, y: float, width: float, height: float, large: bool,
         rl.draw_rectangle(mid_i - half, battery_y, half, bar_h, rl.Color(*CHARGE_COLOR))
   tick_w = 2 if large else 1
   rl.draw_rectangle(mid_i - tick_w // 2, battery_y, tick_w, bar_h, rl.Color(255, 255, 255, 110))
+  if large:
+    size = 14
+    px = size * fonts.profile.font_scale
+    inset = 8
+    labels = ((rpm_y, rpm_text(rpm)), (engine_y, kw_text(engine_kw)), (battery_y, kw_text(electric_kw, signed=True)))
+    for bar_y, text in labels:
+      text_w = fonts.measure(text, FontRole.SEMI_BOLD, size).width
+      tx = left_i + w_i - inset - text_w
+      ty = bar_y + bar_h / 2 - px * 0.585  # centres the visible glyphs in the bar
+      fonts.draw(text, FontRole.SEMI_BOLD, size, tx + 1, ty + 1, rl.Color(0, 0, 0, 170))
+      fonts.draw(text, FontRole.SEMI_BOLD, size, tx, ty, color)
 
 
 def render_engine_info(fonts, state, center_shift=0):
@@ -110,5 +134,5 @@ def render_engine_info(fonts, state, center_shift=0):
     lock_color = LOCK_COLOR.get(state.engine_lock, DASH_COLOR) if lock != "\u2014" else DASH_COLOR
     lock_y = line_y + (size - lock_size) * profile.font_scale * 0.8  # shared baseline with the mpg text
     fonts.draw(lock, FontRole.SEMI_BOLD, lock_size, after, lock_y, rl.Color(*lock_color))
-  draw_bars(x + pad, y, width - 2 * pad, height, large,
+  draw_bars(fonts, x + pad, y, width - 2 * pad, height, large, color,
             getattr(state, "engine_rpm", None), getattr(state, "engine_power_kw", None), getattr(state, "electric_power_kw", None))

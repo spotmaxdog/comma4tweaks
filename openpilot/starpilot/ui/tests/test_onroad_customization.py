@@ -81,7 +81,7 @@ def test_v12_portrait_upgrade_preserves_preferences_and_is_idempotent():
   before = copy.deepcopy(old)
   updated = validate_document(old)
   expected = copy.deepcopy(old)
-  expected['version'] = 24
+  expected['version'] = 25
   expected['layouts']['large']['cruise_limits'] = default_document()['layouts']['large']['cruise_limits']
   expected['layouts']['compact']['speed_limit'].update(x=314, y=10)
   assert old == before and updated == expected
@@ -133,7 +133,7 @@ def test_v13_notice_upgrade_preserves_preferences_and_only_moves_a_conflicting_s
   before = copy.deepcopy(old)
   updated = validate_document(old)
   expected = copy.deepcopy(old)
-  expected['version'] = 24
+  expected['version'] = 25
   expected['layouts']['compact']['speed_limit']['y'] = min(sign_y, 10)
   assert old == before and updated == expected
   assert validate_document(updated) == updated
@@ -220,7 +220,7 @@ def test_v7_speed_layout_migration_is_bounded_non_mutating_and_idempotent():
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 24 and validate_document(migrated) == migrated
+  assert migrated['version'] == 25 and validate_document(migrated) == migrated
   assert migrated['layouts']['large']['cruise_limits']['x'] == 1510
   assert migrated['layouts']['large']['current_speed'] == original['layouts']['large']['current_speed']
   assert migrated['layouts']['large']['cem_gauge'] == {'x': 56, 'y': 536, 'enabled': True}
@@ -249,7 +249,7 @@ def test_v8_restores_only_compact_speed_defaults_and_preserves_customizations(cu
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 24 and validate_document(migrated) == migrated
+  assert migrated['version'] == 25 and validate_document(migrated) == migrated
   assert migrated['layouts']['large'] == document['layouts']['large']
   assert migrated['widgetColors'] == document['widgetColors']
   assert migrated['widgetOrder'] == document['widgetOrder']
@@ -290,7 +290,7 @@ def test_v8_layout_without_rails_preserves_customizations():
   original = copy.deepcopy(document)
   migrated = validate_document(document)
   assert document == original
-  assert migrated['version'] == 24 and validate_document(migrated) == migrated
+  assert migrated['version'] == 25 and validate_document(migrated) == migrated
   assert migrated['layouts']['large'] == original['layouts']['large']
   assert migrated['layouts']['compact']['speed_limit'] == default_document()['layouts']['compact']['speed_limit']
   assert migrated['palette'] == original['palette']
@@ -404,7 +404,7 @@ def test_v3_layout_migrates_wheel_size_without_changing_saved_placement_or_color
   for profile in ("large", "compact"):
     del document["layouts"][profile]["steering_wheel"]["size"]
   migrated = validate_document(document)
-  assert migrated["version"] == 24
+  assert migrated["version"] == 25
   assert migrated["palette"] == document["palette"]
   assert migrated["layouts"]["large"]["steering_wheel"] == {"x": 1300, "y": 100, "enabled": False, "size": 192}
   assert migrated["layouts"]["compact"]["steering_wheel"] == {"x": 90, "y": 130, "enabled": True, "size": 50}
@@ -442,7 +442,7 @@ def test_pre_action_saved_layout_migrates_without_losing_positions_or_palette(re
 def test_duplicate_key_cannot_apply_otherwise_valid_placement():
   document = default_document()
   document["layouts"]["large"]["current_speed"]["x"] = 100
-  raw = json.dumps(document).replace('"version": 24', '"version": 11, "version": 11').encode()
+  raw = json.dumps(document).replace('"version": 25', '"version": 11, "version": 11').encode()
   with patch("openpilot.starpilot.ui.onroad_customization.read_saved", return_value=(raw, True)):
     assert read_customization(Mock()) == default_document()
 
@@ -459,7 +459,7 @@ def test_v9_large_sign_migration_preserves_customizations_and_clamps_bottom_edge
   before = deepcopy(old)
   updated = validate_document(old)
   assert old == before
-  assert updated['version'] == 24
+  assert updated['version'] == 25
   assert updated['layouts']['large']['cruise_limits']['y'] == 1050 - CARD_HEIGHT - (SOURCE_ROW_HEIGHT if sources else 0)
   assert updated['layouts']['compact'] == before['layouts']['compact']
   assert validate_document(updated) == updated
@@ -710,7 +710,7 @@ def test_v1_palette_positions_and_visibility_migrate_without_mutating_source():
   original = copy.deepcopy(old)
   result = decode_document(json.dumps(old).encode())
   assert old == original
-  assert result['version'] == 24
+  assert result['version'] == 25
   assert result['palette'] == old['palette']
   for profile, layout in old['layouts'].items():
     for key, position in layout.items():
@@ -1264,7 +1264,7 @@ def test_redshift_saved_torque_position_resets_once(version, x, y):
   old['layouts']['compact']['driver_monitor']['x'] += 1
   old['layouts']['large']['torque_bar']['x'] += 1
   migrated = decode_document(json.dumps(old).encode())
-  old['version'] = 24
+  old['version'] = 25
   old['layouts']['compact']['torque_bar'].update(x=146, y=161)
   assert migrated == old
   migrated['layouts']['compact']['torque_bar'].update(x=x, y=y)
@@ -1284,7 +1284,7 @@ def test_redshift_saved_speed_default_moves_once(x, y, centered, expected):
   old['layouts']['large']['current_speed'].update(x=x, y=y, enabled=False, scale=110, opacity=37)
   old['widgetColors']['large']['current_speed'] = {'text': '#ABCDEF80'}
   migrated = decode_document(json.dumps(old))
-  old['version'] = 24
+  old['version'] = 25
   old['layouts']['large']['current_speed'].update(x=expected[0], y=expected[1])
   assert migrated == old
   migrated['layouts']['large']['current_speed'].update(x=640, y=30)
@@ -1305,15 +1305,16 @@ def test_mode_description_only_moves_factory_position_once(profile, x, y, new_y)
     assert decode_document(json.dumps(migrated))["layouts"][profile][key] == widget
 
 
-def test_engine_widget_stays_above_the_turn_card_when_it_grows():
+@pytest.mark.parametrize("version,y", [(23, 229), (24, 195)])  # each past default: stacked above the turn card at 355
+def test_engine_widget_stays_above_the_turn_card_when_it_grows(version, y):
   old = default_document()
-  old["version"] = 23
-  old["layouts"]["large"][ENGINE_WIDGET].update(x=1230, y=229)  # the old default: stacked above the turn card at 355
+  old["version"] = version
+  old["layouts"]["large"][ENGINE_WIDGET].update(x=1230, y=y)
   migrated = decode_document(json.dumps(old))
-  old["version"] = 24
-  old["layouts"]["large"][ENGINE_WIDGET].update(x=1230, y=195)
+  old["version"] = 25
+  old["layouts"]["large"][ENGINE_WIDGET].update(x=1230, y=155)
   assert migrated == old
   moved = default_document()
-  moved["version"] = 23
+  moved["version"] = version
   moved["layouts"]["large"][ENGINE_WIDGET].update(x=1000, y=500)
   assert decode_document(json.dumps(moved))["layouts"]["large"][ENGINE_WIDGET]["y"] == 500

@@ -55,6 +55,7 @@ from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
 from openpilot.starpilot.ui.onroad_state import conditional_lead_from_message, accel_value, accel_source_ok, honda_glide
 from openpilot.starpilot.longitudinal.cruise_deadband import accord_bosch_a
 from openpilot.starpilot.system.starport.fuel import FuelEconomy, FuelReader
+from openpilot.starpilot.system.starport.power import PowerReader, PowerSplit
 from opendbc.car.honda.bosch_dwl import lockup_state
 from openpilot.starpilot.ui.onroad_state import (AlertSize, BorderSignals, ObservationKind, OnroadAlert,
                                                 OnroadState, SpeedLimitObservation, is_personality_notice, speed_limit_from_message)
@@ -406,6 +407,7 @@ class RuntimeSnapshotAdapter:
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
     self._turn_notice = None
     self._fuel, self._economy = FuelReader(), FuelEconomy()  # engine widget: instantaneous mpg off the CAN socket
+    self._power_reader, self._power = PowerReader(), PowerSplit()  # engine widget: engine/battery power split off the CAN socket
     self._stopped_timer = StoppedTimer()
     self._light_stop_timer = LightStopTimer()
     self._gap_meter = GapMeter()
@@ -639,7 +641,7 @@ class RuntimeSnapshotAdapter:
       raw_speed = None if display_car is None else _display_speed(display_car.vEgo)
     display_car_valid = bool(display_car is not None and getattr(display_car, "canValid", False) and
                              not getattr(display_car, "canTimeout", True))
-    engine_rpm, engine_lock, engine_mpg = None, "unknown", ""
+    engine_rpm, engine_lock, engine_mpg, engine_power_kw, electric_power_kw = None, "unknown", "", None, None
     if display_car_valid:
       try:
         rpm_value = getattr(display_car.deprecated, "engineRpm", None)
@@ -658,6 +660,12 @@ class RuntimeSnapshotAdapter:
         engine_mpg = self._economy.text(now_ns / 1e9, speed_cluster)
       except Exception:  # the rest of the screen does not depend on the fuel counter
         engine_mpg = ""
+      try:
+        torque, fuel = self._power_reader(now_ns / 1e9)
+        self._power.add(torque, fuel)
+        engine_power_kw, electric_power_kw = self._power.values(now_ns / 1e9, speed_cluster)
+      except Exception:  # the rest of the screen does not depend on the power split
+        engine_power_kw, electric_power_kw = None, None
     timer_car_fresh = False
     timer_standstill = False
     timer_reverse = False
@@ -1122,6 +1130,7 @@ class RuntimeSnapshotAdapter:
                          torque_is_demand=torque.source == "lateral_acceleration_demand",
                          torque_drive_frame=after if started else None, drive_frame=after if started else None, observed_ns=now_ns,
                          engine_rpm=engine_rpm, engine_lock=engine_lock, engine_mpg=engine_mpg,
+                         engine_power_kw=engine_power_kw, electric_power_kw=electric_power_kw,
                          wheel_acceleration=observe_wheel_acceleration(display_car),
                          brake_lights=display_car_valid and getattr(drive_mode_source, 'brakeLights', False) is True,
                          wheel_rotation=observe_wheel_rotation(display_car),

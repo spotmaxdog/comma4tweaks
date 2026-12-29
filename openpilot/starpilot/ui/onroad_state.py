@@ -244,6 +244,8 @@ class OnroadState:
   engine_rpm: float | None = None  # carState.deprecated.engineRpm; None when unavailable
   engine_lock: str = "unknown"  # lockup_state(): locked, kickdown, off, unknown
   engine_mpg: str = ""  # instantaneous mpg ("42", "⚡" on the battery) or "" when unknown
+  engine_power_kw: float | None = None  # engine share of the wheel power, kW; None when unavailable
+  electric_power_kw: float | None = None  # battery share of the wheel power, kW: positive assist, negative charge or regen
   accel_source_available: bool = False  # accel_command is fresh and valid
   customization: dict = field(default_factory=default_document)
   wheel_acceleration: float | None = None

@@ -22,8 +22,9 @@ XCP_BUS = 1
 UDS_TX_BATT = 0x18DA01F1  # HV battery ECU; replies arrive on 0x18DAF101
 UDS_TX_PCM = 0x18DA0EF1   # PCM; replies arrive on 0x18DAF10E
 UDS_TX_FUNC = 0x18DB33F1  # functional Mode 22 reads; any ECU on the bus may answer
+UDS_TX_FUNC_EF = 0x18DBEFF1  # functional Mode 22 reads for the HV battery ECU path (2021 Accord Hybrid uses this)
 UDS_BUS = XCP_BUS
-ALLOWED_TX_ADDRS = (XCP_CTO, UDS_TX_BATT, UDS_TX_PCM, UDS_TX_FUNC)
+ALLOWED_TX_ADDRS = (XCP_CTO, UDS_TX_BATT, UDS_TX_PCM, UDS_TX_FUNC, UDS_TX_FUNC_EF)
 
 _MAGIC = b"XTX1"
 _FMT = "<4sQIBB8s"

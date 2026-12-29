@@ -1,23 +1,28 @@
-"""Read-only UDS Mode 22 logger for the 10th-gen Accord Hybrid (HV battery ECU + PCM), for driving.
+"""Read-only UDS Mode 22 / OBD Mode 01 logger for the 10th-gen Accord Hybrid (HV battery ECU + PCM), for driving.
 
-Sends Mode 22 (read data by identifier) single-frame requests on CAN bus 1 through the local XCP/UDS TX
-channel (xcp_tx_channel.py -> pandad), reassembles the ISO-TP replies from raw `can` events and writes one
-JSON line per poll to /data/hybrid_uds/hybrid-<date>.jsonl: the raw reply plus the values decoded from the
-published OBDb/Pelican layouts (HV battery ECU, 0x18DA01F1 -> 0x18DAF101). The PCM 26xx blocks have no
-verified layouts yet; their raw bytes are logged so they can be decoded offline.
+Sends read-only requests on CAN bus 1 through the local XCP/UDS TX channel (xcp_tx_channel.py -> pandad),
+reassembles the ISO-TP replies from raw `can` events and writes one JSON line per poll to
+/data/hybrid_uds/hybrid-<date>.jsonl: the raw reply plus the values decoded from the published
+OBDb/Pelican layouts. Two kinds of jobs:
+  - Mode 22 (read data by identifier): HV battery ECU DIDs (0x20xx) and PCM DIDs (0x26xx etc.)
+  - OBD Mode 01 (single PID): standard PIDs the 2018 car is documented to answer functionally on 0x18DB33F1
+    (0x5B battery SOC, 0x9A HV battery voltage/current, RPM, torques, temperatures, ...)
+The PCM 26xx blocks have no verified layouts yet; their raw bytes are logged so they can be decoded offline.
 
-Requests go either physically (to the ECU's own request address) or functionally (0x18DB33F1, answered by
-whichever ECU on the powertrain bus owns the DID; the responder's address is logged as "from"). The default
-"auto" mode alternates between the two so one drive tests both paths.
+Requests go physically (to the ECU's own request address) or functionally (0x18DB33F1, or 0x18DBEFF1 for the
+HV battery ECU path the 2021 car uses; the responder's address is logged as "from"). The default "auto" mode
+cycles through the addressing paths per attempt so one drive tests them all.
 
-Only Mode 22 reads and ISO-TP flow control (CTS) are ever sent; the panda safety hook
-(opendbc/safety/modes/honda.h) rejects anything else to these addresses. The logger never opens a
-non-default session and never touches security access.
+Only Mode 22 single-frame reads, OBD Mode 01 single-PID reads and ISO-TP flow control (CTS) are ever sent;
+the panda safety hook (opendbc/safety/modes/honda.h) rejects anything else to these addresses. The logger
+never opens a non-default session and never touches security access.
 
 Config: /data/hybrid_uds/config.json (optional)
-  {"enabled": true, "dids": [{"ecu": "batt"|"pcm", "did": "202a", "period_s": 2.0, "via": "auto"|"func"|"phys"}, ...]}
-Missing file = defaults below, enabled. An empty /data/hybrid_uds/disabled file or "enabled": false turns the
-daemon off.
+  {"enabled": true, "dids": [{"ecu": "batt"|"pcm", "did": "202a", "period_s": 2.0, "via": "auto"|"func"|"func_ef"|"phys",
+                              "service": "22"}, ...]}
+"service" is "22" (Mode 22 DID read, default) or "01" (OBD Mode 01 PID, PCM only, via "auto"/"func"; "did" is then the
+PID); strings are hex, bare integers are literal (1 = Mode 01, 34 = Mode 22). Missing file = defaults below, enabled.
+An empty /data/hybrid_uds/disabled file or "enabled": false turns the daemon off.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ import threading
 import time
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_PCM, XcpTxSender
+from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_FUNC_EF, UDS_TX_PCM, XcpTxSender
 
 ECU_BATT = "batt"
 ECU_PCM = "pcm"
@@ -56,7 +61,19 @@ FLOW_CONTROL_CTS = b"\x30\x00\x00\x00\x00\x00\x00\x00"
 REQUEST_PAD = b"\x00\x00\x00\x00"
 
 
-VIA_MODES = ("auto", "func", "phys")
+SERVICE_MODE22 = 0x22  # UDS read data by identifier
+SERVICE_MODE01 = 0x01  # OBD-II current data (single PID)
+SERVICES = (SERVICE_MODE22, SERVICE_MODE01)
+
+VIA_MODES = ("auto", "func", "func_ef", "phys")
+# Addressing paths tried in order when Job.via == "auto" (one per attempt): "func" = 0x18DB33F1,
+# "func_ef" = 0x18DBEFF1 (functional HV battery ECU path), "phys" = the ECU's own request address.
+AUTO_CYCLES: dict[tuple[str, int], tuple[str, ...]] = {
+  (ECU_BATT, SERVICE_MODE22): ("func_ef", "func", "phys"),
+  (ECU_PCM, SERVICE_MODE22): ("func", "func_ef", "phys"),
+  (ECU_PCM, SERVICE_MODE01): ("func",),
+}
+DEFAULT_AUTO_CYCLE = ("func", "phys")
 
 
 @dataclass(frozen=True)
@@ -64,7 +81,8 @@ class Job:
   ecu: str
   did: int
   period_s: float
-  via: str = "auto"  # "auto" alternates physical and functional requests; "func" = 0x18DB33F1; "phys" = ECU address
+  via: str = "auto"
+  service: int = SERVICE_MODE22  # 0x22: Mode 22 DID read; 0x01: OBD Mode 01 PID read
 
 
 # HV battery ECU: validated on a 2018 Accord Hybrid (OBDb/Honda-Accord-Hybrid test cases).
@@ -93,6 +111,38 @@ DEFAULT_DIDS: tuple[Job, ...] = (
   Job(ECU_PCM, 0xF181, 10.0),  # application software identification
   Job(ECU_PCM, 0x2240, 10.0),  # battery distance
   Job(ECU_PCM, 0x2613, 10.0),  # A/C power
+
+  # OBD Mode 01 PIDs the 2018 Accord Hybrid is documented to answer functionally on 0x18DB33F1
+  # (OBDb/Honda-Accord-Hybrid tests/test_cases/2018/command_support.yaml, DB33 entries).
+  Job(ECU_PCM, 0x5B, 1.0, service=SERVICE_MODE01),   # hybrid battery pack remaining charge (SOC)
+  Job(ECU_PCM, 0x9A, 1.0, service=SERVICE_MODE01),   # HV battery system voltage / current, hybrid mode
+  Job(ECU_PCM, 0x0C, 1.0, service=SERVICE_MODE01),   # engine RPM
+  Job(ECU_PCM, 0x62, 1.0, service=SERVICE_MODE01),   # actual engine torque (%)
+  Job(ECU_PCM, 0x49, 1.0, service=SERVICE_MODE01),   # accelerator pedal position D
+  Job(ECU_PCM, 0x11, 2.0, service=SERVICE_MODE01),   # throttle position
+  Job(ECU_PCM, 0x63, 2.0, service=SERVICE_MODE01),   # engine reference torque (Nm)
+  Job(ECU_PCM, 0x8E, 2.0, service=SERVICE_MODE01),   # engine friction torque (%)
+  Job(ECU_PCM, 0x61, 2.0, service=SERVICE_MODE01),   # driver's demand engine torque (%)
+  Job(ECU_PCM, 0x47, 2.0, service=SERVICE_MODE01),   # throttle position B
+  Job(ECU_PCM, 0x05, 2.0, service=SERVICE_MODE01),   # engine coolant temperature
+  Job(ECU_PCM, 0x04, 2.0, service=SERVICE_MODE01),   # calculated engine load
+  Job(ECU_PCM, 0x0B, 2.0, service=SERVICE_MODE01),   # intake manifold absolute pressure
+  Job(ECU_PCM, 0x0E, 2.0, service=SERVICE_MODE01),   # timing advance
+  Job(ECU_PCM, 0x42, 2.0, service=SERVICE_MODE01),   # control module voltage (12 V)
+  Job(ECU_PCM, 0x66, 2.0, service=SERVICE_MODE01),   # mass air flow A/B
+  Job(ECU_PCM, 0x6C, 2.0, service=SERVICE_MODE01),   # commanded throttle actuator / relative throttle
+  Job(ECU_PCM, 0x0D, 2.0, service=SERVICE_MODE01),   # vehicle speed (PCM)
+  Job(ECU_PCM, 0x5E, 2.0, service=SERVICE_MODE01),   # engine fuel rate (L/h)
+  Job(ECU_PCM, 0x9D, 2.0, service=SERVICE_MODE01),   # engine / vehicle fuel rate (g/s)
+  Job(ECU_PCM, 0x67, 5.0, service=SERVICE_MODE01),   # engine coolant temperature 1 / 2
+  Job(ECU_PCM, 0x68, 5.0, service=SERVICE_MODE01),   # intake air temperature 1x
+  Job(ECU_PCM, 0x9E, 5.0, service=SERVICE_MODE01),   # engine exhaust flow rate
+  Job(ECU_PCM, 0x43, 5.0, service=SERVICE_MODE01),   # absolute load value
+  Job(ECU_PCM, 0x2F, 10.0, service=SERVICE_MODE01),  # fuel tank level
+  Job(ECU_PCM, 0x46, 10.0, service=SERVICE_MODE01),  # ambient air temperature
+  Job(ECU_PCM, 0x33, 10.0, service=SERVICE_MODE01),  # barometric pressure
+  Job(ECU_PCM, 0x1F, 10.0, service=SERVICE_MODE01),  # time since engine start
+  Job(ECU_PCM, 0x3C, 10.0, service=SERVICE_MODE01),  # catalyst temperature bank 1 sensor 1
 )
 
 
@@ -192,12 +242,198 @@ DECODERS = {
 }
 
 
-def decode_payload(did: int, payload: bytes | None) -> dict:
-  fn = DECODERS.get(did)
-  if fn is None or payload is None or len(payload) < 3 or payload[0] != 0x62:
+# OBD Mode 01 decoders: data is the reply AFTER the 2-byte `41 <PID>` header. Layouts from OBDb/SAEJ1979
+# signalsets/v3/default.json (startBit is bit 0 = MSB of data[0]).
+def _pct255(v: int) -> float:
+  return round(v * 100.0 / 255.0, 1)
+
+
+def decode_obd_5b(d: bytes) -> dict:
+  return {"bat_soc_pct": round(bits(d, 0, 7) * 100.0 / 255.0, 1)}
+
+
+def decode_obd_0c(d: bytes) -> dict:
+  return {"rpm": round(bits(d, 0, 15) * 0.25, 1)}
+
+
+def decode_obd_9a(d: bytes) -> dict:
+  return {
+    "hev_batt_v": round(bits(d, 16, 31) / 64.0, 2),
+    "hev_batt_a": round(sbits(d, 32, 47) / 10.0, 2),
+    "hev_mode": bits(d, 15, 15),
+    "ehev_mode": bits(d, 13, 14),
+  }
+
+
+def decode_obd_62(d: bytes) -> dict:
+  return {"tq_act_pct": bits(d, 0, 7) - 125}
+
+
+def decode_obd_63(d: bytes) -> dict:
+  return {"tq_ref_nm": bits(d, 0, 15)}
+
+
+def decode_obd_8e(d: bytes) -> dict:
+  return {"tq_fr_pct": bits(d, 0, 7) - 125}
+
+
+def decode_obd_61(d: bytes) -> dict:
+  return {"tq_dd_pct": bits(d, 0, 7) - 125}
+
+
+def decode_obd_11(d: bytes) -> dict:
+  return {"tp_pct": _pct255(bits(d, 0, 7))}
+
+
+def decode_obd_49(d: bytes) -> dict:
+  return {"app_d_pct": _pct255(bits(d, 0, 7))}
+
+
+def decode_obd_47(d: bytes) -> dict:
+  return {"tp_b_pct": _pct255(bits(d, 0, 7))}
+
+
+def decode_obd_05(d: bytes) -> dict:
+  return {"ect_c": bits(d, 0, 7) - 40}
+
+
+def decode_obd_67(d: bytes) -> dict:
+  out = {"ect_1_c": bits(d, 8, 15) - 40}
+  if len(d) >= 3:
+    out["ect_2_c"] = bits(d, 16, 23) - 40
+  return out
+
+
+def decode_obd_68(d: bytes) -> dict:
+  out = {}
+  for i, name in enumerate(("iat_11_c", "iat_12_c", "iat_13_c")):
+    if len(d) >= 2 + i:
+      out[name] = bits(d, 8 + 8 * i, 15 + 8 * i) - 40
+  return out
+
+
+def decode_obd_04(d: bytes) -> dict:
+  return {"load_pct": _pct255(bits(d, 0, 7))}
+
+
+def decode_obd_0b(d: bytes) -> dict:
+  return {"map_kpa": bits(d, 0, 7)}
+
+
+def decode_obd_0e(d: bytes) -> dict:
+  return {"spark_adv_deg": round(bits(d, 0, 7) * 0.5 - 64.0, 1)}
+
+
+def decode_obd_42(d: bytes) -> dict:
+  return {"vpwr_v": round(bits(d, 0, 15) / 1000.0, 2)}
+
+
+def decode_obd_66(d: bytes) -> dict:
+  out = {"maf_a_gps": round(bits(d, 8, 23) / 32.0, 2)}
+  if len(d) >= 5:
+    out["maf_b_gps"] = round(bits(d, 24, 39) / 32.0, 2)
+  return out
+
+
+def decode_obd_6c(d: bytes) -> dict:
+  out = {}
+  for i, name in enumerate(("tac_a_cmd_pct", "tp_a_rel_pct", "tac_b_cmd_pct", "tp_b_rel_pct")):
+    if len(d) >= 2 + i:
+      out[name] = _pct255(bits(d, 8 + 8 * i, 15 + 8 * i))
+  return out
+
+
+def decode_obd_0d(d: bytes) -> dict:
+  return {"vss_kph": bits(d, 0, 7)}
+
+
+def decode_obd_5e(d: bytes) -> dict:
+  return {"fuel_rate_lph": round(bits(d, 0, 15) * 0.05, 2)}
+
+
+def decode_obd_9d(d: bytes) -> dict:
+  out = {"fuel_rate_gps": round(bits(d, 0, 15) * 0.02, 2)}
+  if len(d) >= 4:
+    out["vfuel_rate_gps"] = round(bits(d, 16, 31) * 0.02, 2)
+  return out
+
+
+def decode_obd_9e(d: bytes) -> dict:
+  return {"exh_rate_kgh": round(bits(d, 0, 15) * 0.2, 1)}
+
+
+def decode_obd_43(d: bytes) -> dict:
+  return {"load_abs_pct": _pct255(bits(d, 0, 15))}
+
+
+def decode_obd_2f(d: bytes) -> dict:
+  return {"fuel_level_pct": _pct255(bits(d, 0, 7))}
+
+
+def decode_obd_46(d: bytes) -> dict:
+  return {"ambient_c": bits(d, 0, 7) - 40}
+
+
+def decode_obd_33(d: bytes) -> dict:
+  return {"baro_kpa": bits(d, 0, 7)}
+
+
+def decode_obd_1f(d: bytes) -> dict:
+  return {"runtime_s": bits(d, 0, 15)}
+
+
+def decode_obd_3c(d: bytes) -> dict:
+  return {"cat_temp_c": round(bits(d, 0, 15) * 0.1 - 40.0, 1)}
+
+
+OBD_DECODERS = {
+  0x5B: decode_obd_5b,
+  0x0C: decode_obd_0c,
+  0x9A: decode_obd_9a,
+  0x62: decode_obd_62,
+  0x63: decode_obd_63,
+  0x8E: decode_obd_8e,
+  0x61: decode_obd_61,
+  0x11: decode_obd_11,
+  0x49: decode_obd_49,
+  0x47: decode_obd_47,
+  0x05: decode_obd_05,
+  0x67: decode_obd_67,
+  0x68: decode_obd_68,
+  0x04: decode_obd_04,
+  0x0B: decode_obd_0b,
+  0x0E: decode_obd_0e,
+  0x42: decode_obd_42,
+  0x66: decode_obd_66,
+  0x6C: decode_obd_6c,
+  0x0D: decode_obd_0d,
+  0x5E: decode_obd_5e,
+  0x9D: decode_obd_9d,
+  0x9E: decode_obd_9e,
+  0x43: decode_obd_43,
+  0x2F: decode_obd_2f,
+  0x46: decode_obd_46,
+  0x33: decode_obd_33,
+  0x1F: decode_obd_1f,
+  0x3C: decode_obd_3c,
+}
+
+
+def decode_payload(did: int, payload: bytes | None, service: int = SERVICE_MODE22) -> dict:
+  if payload is None:
     return {}
+  if service == SERVICE_MODE01:
+    fn = OBD_DECODERS.get(did)
+    if fn is None or len(payload) < 2 or payload[0] != 0x41 or payload[1] != (did & 0xFF):
+      return {}
+    data = payload[2:]
+  else:
+    fn = DECODERS.get(did)
+    if fn is None or len(payload) < 3 or payload[0] != 0x62:
+      return {}
+    data = payload[3:]
   try:
-    return fn(payload[3:])
+    return fn(data)
   except ShortPayload:
     return {}
 
@@ -266,8 +502,14 @@ class IsoTpReassembler:
     return None  # flow control and reserved PCI types are not part of a response stream
 
 
-def build_request(did: int) -> bytes:
-  return bytes([0x03, 0x22, (did >> 8) & 0xFF, did & 0xFF]) + REQUEST_PAD
+def build_request(did: int, service: int = SERVICE_MODE22) -> bytes:
+  if service == SERVICE_MODE01:
+    body = bytes([0x02, 0x01, did & 0xFF])
+  elif service == SERVICE_MODE22:
+    body = bytes([0x03, 0x22, (did >> 8) & 0xFF, did & 0xFF])
+  else:
+    raise ValueError(f"unknown service {service!r}")
+  return body + b"\x00" * (8 - len(body))
 
 
 def _is_uds_response_addr(addr: int) -> bool:
@@ -279,30 +521,38 @@ def _physical_request_addr(rx_addr: int) -> int:
   return 0x18DA00F1 + ((rx_addr << 8) & 0xFF00)
 
 
-def _classify(msg: bytes, did: int) -> tuple[str, str | None]:
+def _classify(msg: bytes, did: int, service: int = SERVICE_MODE22) -> tuple[str, str | None]:
   if len(msg) >= 3 and msg[0] == 0x7F:
     if msg[2] == 0x78:
       return "pending", None
     return "nrc", f"nrc_0x{msg[2]:02x}"
+  if service == SERVICE_MODE01:
+    if len(msg) >= 2 and msg[0] == 0x41 and msg[1] == (did & 0xFF):
+      return "ok", None
+    return "other", None
   hi, lo = (did >> 8) & 0xFF, did & 0xFF
   if len(msg) >= 3 and msg[0] == 0x62 and msg[1] == hi and msg[2] == lo:
     return "ok", None
   return "other", None
 
 
-def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", clock=time.monotonic, sleep=time.sleep,
+def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", service: int = SERVICE_MODE22,
+              clock=time.monotonic, sleep=time.sleep,
               request_timeout_s: float = REQUEST_TIMEOUT_S, cf_timeout_s: float = CF_TIMEOUT_S,
               pending_timeout_s: float = PENDING_TIMEOUT_S) -> dict:
-  """One Mode 22 request and its reply. Returns {"ok", "ms", "payload", "err", "from"}.
+  """One read request and its reply. Returns {"ok", "ms", "payload", "err", "from"}.
 
   recv_frames() returns a list of (address, src, data) raw CAN frames; frames are consumed until the reply is
   complete, a negative reply arrives, or the deadline passes. via="phys" sends to the ECU's own request
-  address and only accepts its reply; via="func" broadcasts to 0x18DB33F1 and accepts any 0x18DAF1xx
-  responder (the expected ECU's reply wins; another ECU's reply is kept only as a fallback at the deadline).
+  address and only accepts its reply; via="func" broadcasts to 0x18DB33F1 and via="func_ef" to 0x18DBEFF1,
+  and both accept any 0x18DAF1xx responder (the expected ECU's reply wins; another ECU's reply is kept only as
+  a fallback at the deadline). service=0x22 sends a Mode 22 DID read, service=0x01 an OBD Mode 01 PID read.
   """
   expected_rx = TARGETS[ecu][1]
   if via == "func":
     tx_addr = UDS_TX_FUNC
+  elif via == "func_ef":
+    tx_addr = UDS_TX_FUNC_EF
   elif via == "phys":
     tx_addr = TARGETS[ecu][0]
   else:
@@ -311,7 +561,7 @@ def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", clo
   fc_sent: set[int] = set()
   recv_frames()  # drop anything stale from an earlier poll
   start = clock()
-  if not sender.send(tx_addr, build_request(did), UDS_BUS):
+  if not sender.send(tx_addr, build_request(did, service), UDS_BUS):
     return {"ok": False, "ms": 0.0, "payload": None, "err": "send_failed", "from": None}
   deadline = start + request_timeout_s
   foreign: dict | None = None
@@ -325,7 +575,7 @@ def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", clo
       elif not _is_uds_response_addr(addr):
         continue
       if (data[0] >> 4) == 1 and addr not in fc_sent:  # first frame: send flow control (CTS) at once
-        fc_addr = _physical_request_addr(addr) if via == "func" else tx_addr
+        fc_addr = _physical_request_addr(addr) if via in ("func", "func_ef") else tx_addr
         sender.send(fc_addr, FLOW_CONTROL_CTS, UDS_BUS)
         fc_sent.add(addr)
         deadline = max(deadline, clock() + cf_timeout_s)
@@ -339,7 +589,7 @@ def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", clo
       if msg is None:
         continue
       ms = round((clock() - start) * 1000.0, 1)
-      kind, err = _classify(msg, did)
+      kind, err = _classify(msg, did, service)
       if kind == "pending":  # response pending: keep waiting
         deadline = clock() + pending_timeout_s
         rx.reset()
@@ -420,11 +670,17 @@ def load_jobs(path: Path | None = None) -> tuple[Job, ...]:
       did = int(str(entry["did"]), 16) if isinstance(entry["did"], str) else int(entry["did"])
       period = float(entry.get("period_s", 1.0))
       via = str(entry.get("via", "auto"))
+      svc_raw = entry.get("service", SERVICE_MODE22)
+      service = int(str(svc_raw), 16) if isinstance(svc_raw, str) else int(svc_raw)
     except Exception:
       continue
-    if ecu not in TARGETS or not 0 <= did <= 0xFFFF or via not in VIA_MODES:
+    if ecu not in TARGETS or via not in VIA_MODES or service not in SERVICES:
       continue
-    jobs.append(Job(ecu, did, max(period, 0.1), via))
+    if service == SERVICE_MODE01 and (ecu != ECU_PCM or via not in ("auto", "func")):
+      continue  # OBD Mode 01 only goes functionally to 0x18DB33F1 (the PCM answers there)
+    if not 0 <= did <= (0xFF if service == SERVICE_MODE01 else 0xFFFF):
+      continue
+    jobs.append(Job(ecu, did, max(period, 0.1), via, service))
   if not jobs:
     cloudlog.warning(f"hybrid_uds: no valid DIDs in {path}, using defaults")
     return DEFAULT_DIDS
@@ -476,7 +732,8 @@ class JsonlLog:
 
 
 def make_record(now_s: float, job: Job, res: dict, via: str | None = None) -> dict:
-  rec: dict = {"t": round(now_s, 3), "ecu": job.ecu, "did": f"{job.did:04x}", "ok": bool(res["ok"]), "ms": res["ms"]}
+  rec: dict = {"t": round(now_s, 3), "ecu": job.ecu, "svc": f"{job.service:02x}", "did": f"{job.did:04x}",
+               "ok": bool(res["ok"]), "ms": res["ms"]}
   if via is not None:
     rec["via"] = via
   if res.get("from") is not None:
@@ -487,7 +744,7 @@ def make_record(now_s: float, job: Job, res: dict, via: str | None = None) -> di
   if res.get("err"):
     rec["err"] = res["err"]
   if res["ok"]:
-    dec = decode_payload(job.did, payload)
+    dec = decode_payload(job.did, payload, job.service)
     if dec:
       rec["dec"] = dec
   return rec
@@ -520,6 +777,7 @@ def run(*, messaging_mod=None, stop_event: threading.Event | None = None, sender
   recv_frames = _make_can_reader(messaging_mod, sock)
   stats: dict[tuple[str, str], list[int]] = {}
   attempts: dict[int, int] = {}
+  good_via: dict[int, str] = {}  # auto mode: the via that last answered this job, reused until it stops answering
   next_summary = clock() + summary_every_s
   cloudlog.info(f"hybrid_uds: logging {len(jobs)} DIDs on bus {UDS_BUS}")
   try:
@@ -533,10 +791,17 @@ def run(*, messaging_mod=None, stop_event: threading.Event | None = None, sender
       job = jobs[idx]
       n = attempts.get(idx, 0)
       attempts[idx] = n + 1
-      via = job.via if job.via != "auto" else ("func" if n % 2 == 0 else "phys")
-      res = poll_once(ecu=job.ecu, did=job.did, sender=sender, recv_frames=recv_frames, via=via, clock=clock, sleep=sleep)
+      cycle = AUTO_CYCLES.get((job.ecu, job.service), DEFAULT_AUTO_CYCLE)
+      via = job.via if job.via != "auto" else (good_via.get(idx) or cycle[n % len(cycle)])
+      res = poll_once(ecu=job.ecu, did=job.did, sender=sender, recv_frames=recv_frames, via=via, service=job.service,
+                      clock=clock, sleep=sleep)
       log.write(make_record(clock(), job, res, via=via))
       failed = res["err"] in ("timeout", "send_failed")
+      if job.via == "auto":
+        if res["ok"]:
+          good_via[idx] = via
+        elif failed:
+          good_via.pop(idx, None)
       sched.mark(idx, clock(), min_period_s=FAIL_BACKOFF_S if failed else 0.0)
       st = stats.setdefault((job.ecu, f"{job.did:04x}"), [0, 0])
       st[0 if res["ok"] else 1] += 1

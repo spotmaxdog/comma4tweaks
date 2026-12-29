@@ -934,9 +934,20 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // Functional Mode 22 reads on bus 1 (0x18DB33F1): any ECU on the powertrain bus may answer, so this one
-  // is stricter: only Mode 22 single-frame reads, nothing else (flow control goes to the physical address).
+  // Functional reads on bus 1 (0x18DB33F1): any ECU on the powertrain bus may answer, so this one is
+  // stricter: only Mode 22 single-frame reads and OBD Mode 01 single-PID reads, nothing else (flow
+  // control goes to the responder's physical address, never here).
   if (msg->addr == 0x18DB33F1U) {
+    bool mode22_read = (msg->data[0] == 0x03U) && (msg->data[1] == 0x22U);
+    bool mode01_read = (msg->data[0] == 0x02U) && (msg->data[1] == 0x01U);
+    if (!(mode22_read || mode01_read)) {
+      tx = false;
+    }
+  }
+
+  // Functional Mode 22 reads for the HV battery ECU path (0x18DBEFF1, the functional address the 2021
+  // Accord Hybrid answers 0x2012/0x2010/0x2001 on): only Mode 22 single-frame reads, nothing else.
+  if (msg->addr == 0x18DBEFF1U) {
     bool mode22_read = (msg->data[0] == 0x03U) && (msg->data[1] == 0x22U);
     if (!mode22_read) {
       tx = false;
@@ -1080,7 +1091,8 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x1EC00079, 1, 8, .check_relay = false},
     {0x18DA01F1, 1, 8, .check_relay = false},  // HV battery ECU Mode 22 reads (hybrid UDS logger)
     {0x18DA0EF1, 1, 8, .check_relay = false},  // PCM Mode 22 reads (hybrid UDS logger)
-    {0x18DB33F1, 1, 8, .check_relay = false},  // functional Mode 22 reads (hybrid UDS logger)
+    {0x18DB33F1, 1, 8, .check_relay = false},  // functional Mode 22 / OBD Mode 01 reads (hybrid UDS logger)
+    {0x18DBEFF1, 1, 8, .check_relay = false},  // functional Mode 22 reads, HV battery path (hybrid UDS logger)
   };
 
   // Bosch w/ gas and brakes
@@ -1100,7 +1112,8 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x1EC00079, 1, 8, .check_relay = false},
     {0x18DA01F1, 1, 8, .check_relay = false},  // HV battery ECU Mode 22 reads (hybrid UDS logger)
     {0x18DA0EF1, 1, 8, .check_relay = false},  // PCM Mode 22 reads (hybrid UDS logger)
-    {0x18DB33F1, 1, 8, .check_relay = false},  // functional Mode 22 reads (hybrid UDS logger)
+    {0x18DB33F1, 1, 8, .check_relay = false},  // functional Mode 22 / OBD Mode 01 reads (hybrid UDS logger)
+    {0x18DBEFF1, 1, 8, .check_relay = false},  // functional Mode 22 reads, HV battery path (hybrid UDS logger)
   };
 
   static const CanMsg HONDA_MVL_STOCK_TX_MSGS[] = {

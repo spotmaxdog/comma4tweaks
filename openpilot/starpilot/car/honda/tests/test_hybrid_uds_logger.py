@@ -1,4 +1,4 @@
-"""Tests for the read-only hybrid UDS Mode 22 logger (hybrid_uds_logger.py)."""
+"""Tests for the read-only hybrid UDS Mode 22 / OBD Mode 01 logger (hybrid_uds_logger.py)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from openpilot.starpilot.car.honda import hybrid_uds_logger as hl
-from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_PCM
+from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_FUNC_EF, UDS_TX_PCM
 
 
 def _set_bits(data: bytearray, lo: int, hi: int, value: int) -> None:
@@ -71,8 +71,15 @@ class _FakeSender:
       self.requests.append(did)
       reply = self.replies.get(did, b"\x03\x7f\x22\x31")
       if reply is not None:
-        batt = addr == UDS_TX_BATT or (addr == UDS_TX_FUNC and (did >> 8) == 0x20)
+        batt = addr == UDS_TX_BATT or (addr in (UDS_TX_FUNC, UDS_TX_FUNC_EF) and (did >> 8) == 0x20)
         rx = hl.TARGETS[hl.ECU_BATT][1] if batt else hl.TARGETS[hl.ECU_PCM][1]
+        self.out.extend((rx, bus, f) for f in _isotp_frames(reply))
+    elif data[0] == 0x02 and data[1] == 0x01:
+      pid = data[2]
+      self.requests.append(pid)
+      reply = self.replies.get(pid, b"\x03\x7f\x01\x11")
+      if reply is not None:
+        rx = hl.TARGETS[hl.ECU_PCM][1]
         self.out.extend((rx, bus, f) for f in _isotp_frames(reply))
     return True
 
@@ -217,6 +224,64 @@ def test_reassembler_sequence_error_raises():
   assert not rx.in_progress
 
 
+def test_obd_decoders():
+  d = bytearray(8)
+  _set_bits(d, 0, 7, 128)
+  assert hl.decode_obd_5b(bytes(d))["bat_soc_pct"] == pytest.approx(50.2)
+  assert hl.decode_obd_0c(b"\x1f\x40") == {"rpm": 2000.0}
+  assert hl.decode_obd_62(b"\x7d") == {"tq_act_pct": 0}
+  assert hl.decode_obd_63(b"\x01\x2c") == {"tq_ref_nm": 300}
+  assert hl.decode_obd_8e(b"\x85") == {"tq_fr_pct": 8}
+  assert hl.decode_obd_61(b"\x00") == {"tq_dd_pct": -125}
+  assert hl.decode_obd_11(b"\xff")["tp_pct"] == 100.0
+  assert hl.decode_obd_49(b"\x00")["app_d_pct"] == 0.0
+  assert hl.decode_obd_47(b"\x80")["tp_b_pct"] == pytest.approx(50.2)
+  assert hl.decode_obd_05(b"\x7b") == {"ect_c": 83}
+  assert hl.decode_obd_67(b"\x00\x7b\x5a") == {"ect_1_c": 83, "ect_2_c": 50}
+  assert hl.decode_obd_67(b"\x00\x7b") == {"ect_1_c": 83}
+  assert hl.decode_obd_68(b"\x00\x50\x46") == {"iat_11_c": 40, "iat_12_c": 30}
+  assert hl.decode_obd_04(b"\x80")["load_pct"] == pytest.approx(50.2)
+  assert hl.decode_obd_0b(b"\x65") == {"map_kpa": 101}
+  assert hl.decode_obd_0e(b"\x80") == {"spark_adv_deg": 0.0}
+  assert hl.decode_obd_42(b"\x34\xbc") == {"vpwr_v": 13.5}
+  assert hl.decode_obd_66(b"\x00\x00\x40") == {"maf_a_gps": 2.0}
+  assert hl.decode_obd_66(b"\x00\x00\x40\x00\x20") == {"maf_a_gps": 2.0, "maf_b_gps": 1.0}
+  assert hl.decode_obd_6c(b"\x00\x80\x40") == {"tac_a_cmd_pct": pytest.approx(50.2), "tp_a_rel_pct": pytest.approx(25.1)}
+  assert hl.decode_obd_0d(b"\x32") == {"vss_kph": 50}
+  assert hl.decode_obd_5e(b"\x00\x64") == {"fuel_rate_lph": 5.0}
+  assert hl.decode_obd_9d(b"\x00\x64\x00\x32") == {"fuel_rate_gps": 2.0, "vfuel_rate_gps": 1.0}
+  assert hl.decode_obd_9e(b"\x00\x64") == {"exh_rate_kgh": 20.0}
+  assert hl.decode_obd_43(b"\x00\x80")["load_abs_pct"] == pytest.approx(50.2)
+  assert hl.decode_obd_2f(b"\x80")["fuel_level_pct"] == pytest.approx(50.2)
+  assert hl.decode_obd_46(b"\x50") == {"ambient_c": 40}
+  assert hl.decode_obd_33(b"\x65") == {"baro_kpa": 101}
+  assert hl.decode_obd_1f(b"\x01\x00") == {"runtime_s": 256}
+  assert hl.decode_obd_3c(b"\x01\x90") == {"cat_temp_c": 0.0}
+  # 9A: voltage bits 16..31 (1/64 V), current bits 32..47 signed (0.1 A)
+  d = bytearray(6)
+  _set_bits(d, 16, 31, int(240.0 * 64))
+  _set_bits(d, 32, 47, int(-50.5 * 10) & 0xFFFF)
+  _set_bits(d, 15, 15, 1)
+  dec = hl.decode_obd_9a(bytes(d))
+  assert dec["hev_batt_v"] == 240.0 and dec["hev_batt_a"] == -50.5 and dec["hev_mode"] == 1
+  assert hl.decode_payload(0x5B, b"\x41\x5b\x80", hl.SERVICE_MODE01)["bat_soc_pct"] == pytest.approx(50.2)
+  assert hl.decode_payload(0x5B, b"\x41\x5c\x80", hl.SERVICE_MODE01) == {}  # wrong PID
+  assert hl.decode_payload(0x5B, b"\x03\x62\x00\x5b", hl.SERVICE_MODE22) == {}  # Mode 22 decoder set has no 5B
+
+
+def test_build_request_modes():
+  assert hl.build_request(0x202A) == b"\x03\x22\x20\x2a\x00\x00\x00\x00"
+  assert hl.build_request(0x5B, hl.SERVICE_MODE01) == b"\x02\x01\x5b\x00\x00\x00\x00\x00"
+  with pytest.raises(ValueError):
+    hl.build_request(0x5B, 0x10)
+
+
+def test_auto_cycles():
+  assert hl.AUTO_CYCLES[(hl.ECU_BATT, hl.SERVICE_MODE22)] == ("func_ef", "func", "phys")
+  assert hl.AUTO_CYCLES[(hl.ECU_PCM, hl.SERVICE_MODE22)] == ("func", "func_ef", "phys")
+  assert hl.AUTO_CYCLES[(hl.ECU_PCM, hl.SERVICE_MODE01)] == ("func",)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # poll_once
 # ---------------------------------------------------------------------------------------------------------------------
@@ -358,6 +423,38 @@ def test_poll_once_functional_foreign_only_reply_returned_at_deadline():
   assert not res["ok"] and res["err"] == "nrc_0x31" and res["from"] == 0x18DAF1EF
 
 
+def test_poll_once_mode01_functional():
+  clock = _FakeClock()
+  sender = _FakeSender({0x5B: b"\x41\x5b\x80"})
+  res = hl.poll_once(ecu=hl.ECU_PCM, did=0x5B, service=hl.SERVICE_MODE01, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert res["ok"] and res["from"] == 0x18DAF10E and res["payload"] == b"\x41\x5b\x80"
+  assert sender.sent == [(UDS_TX_FUNC, b"\x02\x01\x5b\x00\x00\x00\x00\x00", UDS_BUS)]
+  assert hl.decode_payload(0x5B, res["payload"], hl.SERVICE_MODE01)["bat_soc_pct"] == pytest.approx(50.2)
+
+
+def test_poll_once_mode01_nrc_and_other():
+  clock = _FakeClock()
+  sender = _FakeSender({0x5B: b"\x7f\x01\x12"})
+  res = hl.poll_once(ecu=hl.ECU_PCM, did=0x5B, service=hl.SERVICE_MODE01, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert not res["ok"] and res["err"] == "nrc_0x12"
+  # a Mode 22 positive reply to a Mode 01 request is not our reply
+  clock = _FakeClock()
+  sender = _FakeSender({0x5B: b"\x62\x00\x5b\x80"})
+  res = hl.poll_once(ecu=hl.ECU_PCM, did=0x5B, service=hl.SERVICE_MODE01, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert not res["ok"] and res["err"] == "timeout"
+
+
+def test_poll_once_func_ef_multi_frame_fc_goes_to_responder_physical_address():
+  clock = _FakeClock()
+  data = bytearray(243)
+  _set_bits(data, 400, 407, 55)
+  sender = _FakeSender({0x202A: _reply(0x202A, bytes(data))})
+  res = hl.poll_once(ecu=hl.ECU_BATT, did=0x202A, sender=sender, recv_frames=sender.recv_frames, via="func_ef", clock=clock, sleep=clock.sleep)
+  assert res["ok"] and res["from"] == 0x18DAF101 and len(res["payload"]) == 246
+  assert sender.sent[0] == (UDS_TX_FUNC_EF, b"\x03\x22\x20\x2a\x00\x00\x00\x00", UDS_BUS)
+  assert sender.sent[1] == (UDS_TX_BATT, hl.FLOW_CONTROL_CTS, UDS_BUS)
+
+
 def test_physical_request_addr_maps_response_to_request():
   assert hl._physical_request_addr(0x18DAF101) == 0x18DA01F1
   assert hl._physical_request_addr(0x18DAF10E) == 0x18DA0EF1
@@ -401,10 +498,19 @@ def test_config_enable_disable_and_jobs(tmp_path):
     {"ecu": "nope", "did": "202a", "period_s": 1.0},  # unknown ECU skipped
     {"ecu": "batt", "did": "zzzz", "period_s": 1.0},  # bad DID skipped
     {"ecu": "batt", "did": "2012", "period_s": 1.0, "via": "bogus"},  # bad via skipped
+    {"ecu": "pcm", "did": "5b", "period_s": 1.0, "service": 1},       # OBD Mode 01 PID
+    {"ecu": "pcm", "did": "0c", "period_s": 1.0, "service": "01"},    # string service, hex
+    {"ecu": "pcm", "did": "100", "period_s": 1.0, "service": 1},      # Mode 01 PID out of range skipped
+    {"ecu": "batt", "did": "2012", "period_s": 1.0, "service": 2},    # bad service skipped
+    {"ecu": "batt", "did": "5b", "period_s": 1.0, "service": 1},      # Mode 01 only for the PCM
+    {"ecu": "pcm", "did": "5b", "period_s": 1.0, "service": 1, "via": "phys"},  # Mode 01 only via auto/func
+    {"ecu": "batt", "did": "202a", "period_s": 1.0, "via": "func_ef"},
   ]}))
   assert hl.is_enabled(cfg) is True
   assert hl.load_jobs(cfg) == (
     hl.Job("batt", 0x202A, 1.5, "func"), hl.Job("pcm", 0x2614, 0.5), hl.Job("pcm", 0x2614, 0.1), hl.Job("pcm", 0x2613, 1.0, "phys"),
+    hl.Job("pcm", 0x5B, 1.0, service=hl.SERVICE_MODE01), hl.Job("pcm", 0x0C, 1.0, service=hl.SERVICE_MODE01),
+    hl.Job("batt", 0x202A, 1.0, "func_ef"),
   )
 
   (tmp_path / "disabled").write_text("")
@@ -438,7 +544,10 @@ def test_make_record():
   assert ok["via"] == "func" and ok["from"] == "18daf101"
   assert ok["raw"] == ("622012" + "00" * 36) and ok["dec"]["soc_pct"] == 0
   bad = hl.make_record(1.0, job, {"ok": False, "ms": 500.0, "payload": None, "err": "timeout"})
-  assert bad == {"t": 1.0, "ecu": "batt", "did": "2012", "ok": False, "ms": 500.0, "err": "timeout"}
+  assert bad == {"t": 1.0, "ecu": "batt", "svc": "22", "did": "2012", "ok": False, "ms": 500.0, "err": "timeout"}
+  obd_job = hl.Job(hl.ECU_PCM, 0x5B, 1.0, service=hl.SERVICE_MODE01)
+  rec = hl.make_record(2.0, obd_job, {"ok": True, "ms": 8.0, "payload": b"\x41\x5b\x80", "err": None, "from": 0x18DAF10E}, via="func")
+  assert rec["svc"] == "01" and rec["did"] == "005b" and rec["dec"]["bat_soc_pct"] == pytest.approx(50.2)
 
 
 def test_can_reader_unpacks_frames():
@@ -498,10 +607,13 @@ def test_run_logs_ok_and_failed_polls(tmp_path):
   assert all(r["ok"] and r["dec"]["soc_pct"] == 33 for r in by_did["202a"])
   assert all(not r["ok"] and r["err"] == "nrc_0x31" and r["raw"] == "7f2231" for r in by_did["2681"])
   assert all(len(v) >= 3 for v in by_did.values())
-  # "auto" alternates functional and physical requests; the responder is logged
-  assert {r["via"] for r in recs} == {"func", "phys"}
+  # "auto" cycles through the addressing paths per ECU until one answers, then sticks to it; the responder is logged
+  assert {r["via"] for r in by_did["2012"]} == {"func_ef"}
+  assert {r["via"] for r in by_did["202a"]} == {"func_ef"}
+  assert {r["via"] for r in by_did["2681"]} == {"func", "func_ef", "phys"}  # NRC replies do not stick
   assert all(r["from"] == ("18daf101" if r["ecu"] == "batt" else "18daf10e") for r in recs if r["ok"])
   assert any(s[0] == UDS_TX_FUNC for s in sender.sent)
+  assert any(s[0] == UDS_TX_FUNC_EF for s in sender.sent)
   assert any(s[0] in (UDS_TX_BATT, UDS_TX_PCM) for s in sender.sent)
   # flow control was sent for the multi-frame 202A replies, on the HV battery ECU address, bus 1 only
   fcs = [s for s in sender.sent if s[1] == hl.FLOW_CONTROL_CTS]

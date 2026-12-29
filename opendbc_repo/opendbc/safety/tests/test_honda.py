@@ -954,7 +954,7 @@ class TestHondaBoschSafetyBase(HondaBase):
   STEER_BUS = 0
   BUTTONS_BUS = 1
 
-  TX_MSGS = [[0xE4, 0], [0xE5, 0], [0x296, 1], [0x33D, 0], [0x33DA, 0], [0x33DB, 0], [0x16F118F0, 0], [0x18DA01F1, 1], [0x18DA0EF1, 1], [0x18DB33F1, 1]]
+  TX_MSGS = [[0xE4, 0], [0xE5, 0], [0x296, 1], [0x33D, 0], [0x33DA, 0], [0x33DB, 0], [0x16F118F0, 0], [0x18DA01F1, 1], [0x18DA0EF1, 1], [0x18DB33F1, 1], [0x18DBEFF1, 1]]
   FWD_BLACKLISTED_ADDRS = {2: [0xE4, 0xE5, 0x33D, 0x33DA, 0x33DB]}
   RELAY_MALFUNCTION_ADDRS = {0: (0xE4, 0xE5, 0x33D, 0x33DA, 0x33DB)}  # STEERING_CONTROL, BOSCH_SUPPLEMENTAL_1
 
@@ -1112,17 +1112,19 @@ def _assert_hybrid_uds_carveout(case, addr: int, bus: int = 1) -> None:
     b"\x03\x3E\x80\x00\x00\x00\x00\x00",  # tester present not exact
     b"\x22\x20\x2a\x00\x00\x00\x00\x00",  # Mode 22 without ISO-TP single-frame header
     b"\x03\x22\x20\x2a\x00\x00\x00",        # wrong DLC (7)
+    b"\x02\x01\x5b\x00\x00\x00\x00\x00",  # OBD Mode 01 is only allowed on the functional address
   ):
     case.assertFalse(case._tx(libsafety_py.make_CANPacket(addr, bus, bad)), msg=bad.hex())
   for wrong_bus in (0, 2):
     case.assertFalse(case._tx(libsafety_py.make_CANPacket(addr, wrong_bus, b"\x03\x22\x20\x2a\x00\x00\x00\x00")))
-  for other in (0x18DA10F1, 0x18DA0DF1, 0x18DAF101, 0x18DBEFF1):
+  for other in (0x18DA10F1, 0x18DA0DF1, 0x18DAF101):
     case.assertFalse(case._tx(libsafety_py.make_CANPacket(other, bus, b"\x03\x22\x20\x2a\x00\x00\x00\x00")))
 
 
 def _assert_hybrid_uds_functional_carveout(case, bus: int = 1) -> None:
-  # Functional 0x18DB33F1 on bus 1 allows Mode 22 single-frame reads only (no flow control, no tester present, no services)
-  for req in (b"\x03\x22\x20\x2a\x00\x00\x00\x00", b"\x03\x22\x26\x14\x55\x55\x55\x55", b"\x03\x22\xf1\x90\xaa\xaa\xaa\xaa"):
+  # Functional 0x18DB33F1 on bus 1 allows Mode 22 single-frame reads and OBD Mode 01 single-PID reads only
+  for req in (b"\x03\x22\x20\x2a\x00\x00\x00\x00", b"\x03\x22\x26\x14\x55\x55\x55\x55", b"\x03\x22\xf1\x90\xaa\xaa\xaa\xaa",
+              b"\x02\x01\x5b\x00\x00\x00\x00\x00", b"\x02\x01\x9a\x55\x55\x55\x55\x55", b"\x02\x01\x0c\xaa\xaa\xaa\xaa\xaa"):
     case.assertTrue(case._tx(libsafety_py.make_CANPacket(0x18DB33F1, bus, req)), msg=req.hex())
   for bad in (
     b"\x30\x00\x00\x00\x00\x00\x00\x00",  # flow control never goes to the functional address
@@ -1133,12 +1135,39 @@ def _assert_hybrid_uds_functional_carveout(case, bus: int = 1) -> None:
     b"\x04\x2E\xF1\x90\x00\x00\x00\x00",
     b"\x02\x11\x01\x00\x00\x00\x00\x00",
     b"\x02\x09\x02\x00\x00\x00\x00\x00",  # OBD Mode 09 is not part of this carve-out
+    b"\x02\x04\x00\x00\x00\x00\x00\x00",  # OBD Mode 04 clear DTCs
+    b"\x02\x02\x0c\x00\x00\x00\x00\x00",  # OBD Mode 02 freeze frame
+    b"\x02\x03\x00\x00\x00\x00\x00\x00",  # OBD Mode 03 stored DTCs
+    b"\x03\x01\x0c\x00\x00\x00\x00\x00",  # Mode 01 must be a 2-byte request
     b"\x03\x22\x20\x2a\x00\x00\x00",        # wrong DLC (7)
     b"\x22\x20\x2a\x00\x00\x00\x00\x00",
   ):
     case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x18DB33F1, bus, bad)), msg=bad.hex())
   for wrong_bus in (0, 2):
     case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x18DB33F1, wrong_bus, b"\x03\x22\x20\x2a\x00\x00\x00\x00")))
+    case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x18DB33F1, wrong_bus, b"\x02\x01\x5b\x00\x00\x00\x00\x00")))
+
+
+def _assert_hybrid_uds_func_ef_carveout(case, bus: int = 1) -> None:
+  # Functional 0x18DBEFF1 on bus 1 allows Mode 22 single-frame reads only (no Mode 01, no flow control, no services)
+  for req in (b"\x03\x22\x20\x2a\x00\x00\x00\x00", b"\x03\x22\x20\x12\x55\x55\x55\x55", b"\x03\x22\x20\x01\xaa\xaa\xaa\xaa"):
+    case.assertTrue(case._tx(libsafety_py.make_CANPacket(0x18DBEFF1, bus, req)), msg=req.hex())
+  for bad in (
+    b"\x30\x00\x00\x00\x00\x00\x00\x00",  # flow control goes to the responder's physical address
+    b"\x02\x01\x5b\x00\x00\x00\x00\x00",  # OBD Mode 01 only on 0x18DB33F1
+    b"\x02\x3E\x80\x00\x00\x00\x00\x00",
+    b"\x02\x3E\x00\x00\x00\x00\x00\x00",
+    b"\x02\x10\x03\x00\x00\x00\x00\x00",
+    b"\x03\x27\x01\x00\x00\x00\x00\x00",
+    b"\x04\x2E\xF1\x90\x00\x00\x00\x00",
+    b"\x02\x11\x01\x00\x00\x00\x00\x00",
+    b"\x02\x09\x02\x00\x00\x00\x00\x00",
+    b"\x03\x22\x20\x2a\x00\x00\x00",        # wrong DLC (7)
+    b"\x22\x20\x2a\x00\x00\x00\x00\x00",
+  ):
+    case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x18DBEFF1, bus, bad)), msg=bad.hex())
+  for wrong_bus in (0, 2):
+    case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x18DBEFF1, wrong_bus, b"\x03\x22\x20\x2a\x00\x00\x00\x00")))
 
 
 class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschBcanTurnSignalSafetyBase):
@@ -1153,6 +1182,7 @@ class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschBcanTurnSignalSafet
     for addr in (0x18DA01F1, 0x18DA0EF1):
       _assert_hybrid_uds_carveout(self, addr, self.PT_BUS)
     _assert_hybrid_uds_functional_carveout(self, self.PT_BUS)
+    _assert_hybrid_uds_func_ef_carveout(self, self.PT_BUS)
 
 
 class TestHondaBoschAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase, TestHondaBoschBcanTurnSignalSafetyBase):
@@ -1823,7 +1853,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
   MIN_ACCEL = -3.5
 
   STEER_BUS = 1
-  TX_MSGS = [[0xE4, 1], [0x1DF, 1], [0x1EF, 1], [0x1FA, 1], [0x30C, 1], [0x33D, 1], [0x33DA, 1], [0x33DB, 1], [0x39F, 1], [0x18DAB0F1, 1], [0x18DA01F1, 1], [0x18DA0EF1, 1], [0x18DB33F1, 1], [0x16F118F0, 0]]
+  TX_MSGS = [[0xE4, 1], [0x1DF, 1], [0x1EF, 1], [0x1FA, 1], [0x30C, 1], [0x33D, 1], [0x33DA, 1], [0x33DB, 1], [0x39F, 1], [0x18DAB0F1, 1], [0x18DA01F1, 1], [0x18DA0EF1, 1], [0x18DB33F1, 1], [0x18DBEFF1, 1], [0x16F118F0, 0]]
   FWD_BLACKLISTED_ADDRS = {}
   # 0x1DF is to test that radar is disabled
   RELAY_MALFUNCTION_ADDRS = {1: (0xE4, 0x1DF, 0x33D, 0x33DA, 0x33DB)}  # STEERING_CONTROL, ACC_CONTROL
@@ -1853,6 +1883,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
     for addr in (0x18DA01F1, 0x18DA0EF1):
       _assert_hybrid_uds_carveout(self, addr, self.PT_BUS)
     _assert_hybrid_uds_functional_carveout(self, self.PT_BUS)
+    _assert_hybrid_uds_func_ef_carveout(self, self.PT_BUS)
 
   def test_gas_safety_check(self):
     for controls_allowed in [True, False]:

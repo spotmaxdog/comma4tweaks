@@ -5,9 +5,10 @@
 // msgq allows one publisher per endpoint and card owns `sendcan`, so XCP request frames travel over a
 // local AF_UNIX datagram socket instead of a cereal service. pandad sends each accepted frame to the
 // panda as soon as it arrives, so the XCP round trip is not tied to card's 100 Hz loop.
-// Besides the XCP CTO on bus 1, the same channel carries read-only Mode 22 UDS requests and ISO-TP
-// flow control to the HV battery ECU and the PCM on bus 1 (the panda safety hook in
-// opendbc/safety/modes/honda.h only lets Mode 22 reads, flow control and tester present through).
+// Besides the XCP CTO on bus 1, the same channel carries read-only Mode 22 / OBD Mode 01 UDS requests and
+// ISO-TP flow control to the HV battery ECU, the PCM and the functional addresses on bus 1 (the panda safety
+// hook in opendbc/safety/modes/honda.h only lets Mode 22 reads, Mode 01 single-PID reads, flow control and
+// exact tester present through).
 //
 // Wire format, little-endian, 26 bytes ('<4sQIBB8s'): magic "XTX1", mono_ns (CLOCK_MONOTONIC, the
 // clock Python's time.monotonic_ns() reads), addr u32, bus u8, len u8, data[8] zero-padded.
@@ -22,7 +23,8 @@
 constexpr uint32_t XCP_TX_CTO = 0x1EC00079;    // must equal XCP_CTO in xcp_radar_logger.py
 constexpr uint32_t UDS_TX_BATT = 0x18DA01F1;  // HV battery ECU, must equal UDS_TX_BATT in xcp_tx_channel.py
 constexpr uint32_t UDS_TX_PCM = 0x18DA0EF1;   // PCM, must equal UDS_TX_PCM in xcp_tx_channel.py
-constexpr uint32_t UDS_TX_FUNC = 0x18DB33F1;  // functional Mode 22 reads, must equal UDS_TX_FUNC in xcp_tx_channel.py
+constexpr uint32_t UDS_TX_FUNC = 0x18DB33F1;  // functional Mode 22 / Mode 01 reads, must equal UDS_TX_FUNC in xcp_tx_channel.py
+constexpr uint32_t UDS_TX_FUNC_EF = 0x18DBEFF1;  // functional Mode 22 reads, HV battery path, must equal UDS_TX_FUNC_EF in xcp_tx_channel.py
 constexpr uint8_t XCP_TX_BUS = 1;             // must equal XCP_BUS in xcp_radar_logger.py
 constexpr size_t XCP_TX_SIZE = 26;
 constexpr uint64_t XCP_TX_STALE_NS = 1000000000ULL;  // same 1 s cutoff the sendcan path uses
@@ -36,7 +38,7 @@ struct XcpTxFrame {
 };
 
 inline bool xcp_tx_addr_allowed(uint32_t addr) {
-  return (addr == XCP_TX_CTO) || (addr == UDS_TX_BATT) || (addr == UDS_TX_PCM) || (addr == UDS_TX_FUNC);
+  return (addr == XCP_TX_CTO) || (addr == UDS_TX_BATT) || (addr == UDS_TX_PCM) || (addr == UDS_TX_FUNC) || (addr == UDS_TX_FUNC_EF);
 }
 
 inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, XcpTxFrame *out) {

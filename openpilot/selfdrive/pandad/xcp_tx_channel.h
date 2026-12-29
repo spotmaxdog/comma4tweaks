@@ -1,9 +1,13 @@
 #pragma once
 
-// Decoder for the datagrams xcpd sends to pandad (openpilot/starpilot/car/honda/xcp_tx_channel.py).
+// Decoder for the datagrams xcpd and the hybrid UDS logger send to pandad
+// (openpilot/starpilot/car/honda/xcp_tx_channel.py).
 // msgq allows one publisher per endpoint and card owns `sendcan`, so XCP request frames travel over a
 // local AF_UNIX datagram socket instead of a cereal service. pandad sends each accepted frame to the
 // panda as soon as it arrives, so the XCP round trip is not tied to card's 100 Hz loop.
+// Besides the XCP CTO on bus 1, the same channel carries read-only Mode 22 UDS requests and ISO-TP
+// flow control to the HV battery ECU and the PCM on bus 1 (the panda safety hook in
+// opendbc/safety/modes/honda.h only lets Mode 22 reads, flow control and tester present through).
 //
 // Wire format, little-endian, 26 bytes ('<4sQIBB8s'): magic "XTX1", mono_ns (CLOCK_MONOTONIC, the
 // clock Python's time.monotonic_ns() reads), addr u32, bus u8, len u8, data[8] zero-padded.
@@ -15,8 +19,10 @@
 
 #include <sys/stat.h>
 
-constexpr uint32_t XCP_TX_CTO = 0x1EC00079;  // must equal XCP_CTO in xcp_radar_logger.py
-constexpr uint8_t XCP_TX_BUS = 1;            // must equal XCP_BUS in xcp_radar_logger.py
+constexpr uint32_t XCP_TX_CTO = 0x1EC00079;    // must equal XCP_CTO in xcp_radar_logger.py
+constexpr uint32_t UDS_TX_BATT = 0x18DA01F1;  // HV battery ECU, must equal UDS_TX_BATT in xcp_tx_channel.py
+constexpr uint32_t UDS_TX_PCM = 0x18DA0EF1;   // PCM, must equal UDS_TX_PCM in xcp_tx_channel.py
+constexpr uint8_t XCP_TX_BUS = 1;             // must equal XCP_BUS in xcp_radar_logger.py
 constexpr size_t XCP_TX_SIZE = 26;
 constexpr uint64_t XCP_TX_STALE_NS = 1000000000ULL;  // same 1 s cutoff the sendcan path uses
 constexpr uint64_t XCP_TX_FUTURE_NS = 100000000ULL;
@@ -28,6 +34,10 @@ struct XcpTxFrame {
   uint8_t data[8];
 };
 
+inline bool xcp_tx_addr_allowed(uint32_t addr) {
+  return (addr == XCP_TX_CTO) || (addr == UDS_TX_BATT) || (addr == UDS_TX_PCM);
+}
+
 inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, XcpTxFrame *out) {
   if (buf == nullptr || out == nullptr || n != XCP_TX_SIZE) return false;
   if (std::memcmp(buf, "XTX1", 4) != 0) return false;
@@ -38,7 +48,7 @@ inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, Xcp
   const uint8_t bus = buf[16];
   const uint8_t len = buf[17];
   if (len > 8) return false;
-  if (addr != XCP_TX_CTO || bus != XCP_TX_BUS) return false;
+  if (!xcp_tx_addr_allowed(addr) || bus != XCP_TX_BUS) return false;
   if (now_mono_ns > mono_ns && now_mono_ns - mono_ns > XCP_TX_STALE_NS) return false;
   if (mono_ns > now_mono_ns && mono_ns - now_mono_ns > XCP_TX_FUTURE_NS) return false;
   out->addr = addr;

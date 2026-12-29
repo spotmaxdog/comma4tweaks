@@ -51,6 +51,22 @@ int main() {
   b = g; b[12] = 0x7a; CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));     // 0x1EC0007A
   b = g; b[13] = 0x01; CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));     // 0x1EC00179 (DTO)
 
+  // Read-only hybrid UDS Mode 22 requests and ISO-TP flow control share the channel (bus 1 only)
+  auto with_addr = [&](uint32_t addr, uint8_t bus) {
+    std::vector<uint8_t> v = g;
+    for (int i = 0; i < 4; i++) v[12 + i] = static_cast<uint8_t>((addr >> (8 * i)) & 0xFFU);
+    v[16] = bus;
+    return v;
+  };
+  b = with_addr(0x18DA01F1, 1); CHECK(parse_xcp_tx(b.data(), b.size(), T, &f) && f.addr == 0x18DA01F1 && f.bus == 1);
+  b = with_addr(0x18DA0EF1, 1); CHECK(parse_xcp_tx(b.data(), b.size(), T, &f) && f.addr == 0x18DA0EF1 && f.bus == 1);
+  b = with_addr(0x18DA01F1, 0); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // bus 0
+  b = with_addr(0x18DA0EF1, 2); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // bus 2
+  b = with_addr(0x18DA10F1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // 0x18DA10F1 not allowed
+  b = with_addr(0x18DA0DF1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // 0x18DA0DF1 not allowed
+  b = with_addr(0x18DAF101, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // response addr not allowed
+  b = with_addr(0x18DB33F1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // functional addr not allowed
+
   CHECK(std::strstr(xcp_tx_default_path(), "honda_xcp_tx.sock") != nullptr);
   std::printf("test_xcp_tx_parse: all checks passed\n");
   return 0;

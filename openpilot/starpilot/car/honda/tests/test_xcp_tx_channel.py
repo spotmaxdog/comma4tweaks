@@ -72,6 +72,19 @@ def test_allowlist_drop(sock_path):
   rx.close()
 
 
+def test_hybrid_uds_addresses_allowed_on_bus_1_only(sock_path):
+  rx = XcpTxReceiver(sock_path)
+  req = b"\x03\x22\x20\x2a\x00\x00\x00\x00"
+  _raw(sock_path, addr=ch.UDS_TX_BATT, bus=1, data=req)
+  _raw(sock_path, addr=ch.UDS_TX_PCM, bus=1, data=req)
+  _raw(sock_path, addr=ch.UDS_TX_BATT, bus=0, data=req)
+  _raw(sock_path, addr=0x18DA10F1, bus=1, data=req)
+  _raw(sock_path, addr=0x18DAF101, bus=1, data=req)
+  assert rx.drain() == [(ch.UDS_TX_BATT, req, 1), (ch.UDS_TX_PCM, req, 1)]
+  assert rx.dropped == 3
+  rx.close()
+
+
 def test_stale_and_future_drop(sock_path):
   rx = XcpTxReceiver(sock_path)
   now = 10_000_000_000

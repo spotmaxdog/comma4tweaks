@@ -249,7 +249,7 @@ class NavStatus:
     self.started = False
     self.heard = False  # the car has said start or stop at least once
     self.next_check = 0.0
-    self.next_distance = 0.0
+    self.next_update = 0.0
     self.focus_requested = False
     self.focus = None
     self._reset()
@@ -258,6 +258,7 @@ class NavStatus:
     self.sent_status: int | None = None
     self.shown_turn: tuple | None = None
     self.shown_distance: tuple | None = None
+    self.next_update = 0.0
 
   @classmethod
   def create(cls, session, log, *, feed=None, **kwargs):
@@ -320,7 +321,15 @@ class NavStatus:
       self._send(NAV_STATUS, status_message(STATUS_ACTIVE))
       self.sent_status = STATUS_ACTIVE
     turn = (snap['road'], snap['type'], snap['modifier'], snap.get('symbol'))
-    if turn != self.shown_turn:
+    metric = bool(snap.get('metric'))
+    display = snap.get('display')
+    shown = display or display_distance(snap['distance'], metric)
+    # The car takes one navigation update a second: a changed line (the engine speed on it changes often) brings the distance
+    # along, and otherwise the distance goes alone; nothing is sent between slots.
+    turn_changed = turn != self.shown_turn
+    if not (turn_changed or shown != self.shown_distance) or now < self.next_update:
+      return
+    if turn_changed:
       event, side = snap.get('symbol') or maneuver_event(snap['type'], snap['modifier'])
       maneuver = modern_maneuver(snap['type'], snap['modifier'])
       image = turn_image(snap['type'], snap['modifier'], *self.image_size) if self.image_size else None
@@ -329,16 +338,12 @@ class NavStatus:
       self._send(NAV_TURN, turn_message(snap['road'], event, side, image))
       self._send(NAV_NOTIFICATION, notification_message(snap['road'], maneuver))
       self.log('nav_guidance_sent', maneuver=maneuver, event_code=event, side=side, legacy=True, modern=True, image=image is not None)
-      self.shown_turn, self.shown_distance = turn, None
-    metric = bool(snap.get('metric'))
-    display = snap.get('display')
-    shown = display or display_distance(snap['distance'], metric)
-    if shown != self.shown_distance and (self.shown_distance is None or now >= self.next_distance):
-      pace = snap['remaining'] / snap['duration'] if snap.get('duration', 0) > 0 and snap.get('remaining', 0) > 0 else FALLBACK_SPEED
-      seconds = snap['distance'] / max(pace, 1.0)
-      self._send(NAV_DISTANCE, distance_message(snap['distance'], seconds, metric, display))
-      self._send(NAV_CURRENT_POSITION, current_position_message(snap['distance'], seconds, metric, display))
-      self.shown_distance, self.next_distance = shown, now + self.interval
+      self.shown_turn = turn
+    pace = snap['remaining'] / snap['duration'] if snap.get('duration', 0) > 0 and snap.get('remaining', 0) > 0 else FALLBACK_SPEED
+    seconds = snap['distance'] / max(pace, 1.0)
+    self._send(NAV_DISTANCE, distance_message(snap['distance'], seconds, metric, display))
+    self._send(NAV_CURRENT_POSITION, current_position_message(snap['distance'], seconds, metric, display))
+    self.shown_distance, self.next_update = shown, now + self.interval
 
   def handle(self, channel: int, kind: int, fields: dict) -> bool:
     if channel == 0 and kind == NAV_FOCUS_NOTIFICATION:

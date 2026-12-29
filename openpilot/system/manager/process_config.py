@@ -217,6 +217,14 @@ def _xcpd_car_ok(CP: car.CarParams) -> bool:
   )
 
 
+def hybrid_uds_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Read-only Mode 22 hybrid logger (HV battery ECU + PCM) on Honda Bosch cars; config in /data/hybrid_uds.
+  if not started:
+    return False
+  from openpilot.starpilot.car.honda.hybrid_uds_logger import is_enabled
+  return is_enabled() and _xcpd_car_ok(CP)
+
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
@@ -309,6 +317,7 @@ procs = [
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("xcpd", "openpilot.starpilot.car.honda.xcpd", xcpd_enabled),
+  PythonProcess("hybrid_uds", "openpilot.starpilot.car.honda.hybrid_uds_logger", hybrid_uds_enabled),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", always_run, enabled=COMMA_HARDWARE),

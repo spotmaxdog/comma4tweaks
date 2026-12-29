@@ -460,11 +460,12 @@ class TestProjectionLayout(unittest.TestCase):
     migrated = validate_layout(document, SCREEN)
     self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['x'], 30)
     self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['y'], 360 - height - ENGINE_STACK_GAP)
-    document = default_layout(SCREEN)
-    document['widgets']['nav_card'].update(x=30, y=360)
-    document['widgets'][ENGINE_WIDGET].update(x=30, y=360 - 116 - ENGINE_STACK_GAP)  # saved before the power bars
-    migrated = validate_layout(document, SCREEN)
-    self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['y'], 360 - height - ENGINE_STACK_GAP)
+    for old_height in (116, 150):  # saved before the power bars, and before the numbers inside them
+      document = default_layout(SCREEN)
+      document['widgets']['nav_card'].update(x=30, y=360)
+      document['widgets'][ENGINE_WIDGET].update(x=30, y=360 - old_height - ENGINE_STACK_GAP)
+      migrated = validate_layout(document, SCREEN)
+      self.assertEqual(migrated['widgets'][ENGINE_WIDGET]['y'], 360 - height - ENGINE_STACK_GAP)
     document['widgets'][ENGINE_WIDGET].update(y=100)  # moved by hand: left alone
     self.assertEqual(validate_layout(document, SCREEN)['widgets'][ENGINE_WIDGET]['y'], 100)
 

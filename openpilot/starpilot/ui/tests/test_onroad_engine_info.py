@@ -17,3 +17,9 @@ def test_engine_parts_name_the_lockup_indicator_and_the_gear():
   assert ei.engine_parts(NS(engine_rpm=3300.0, engine_mpg="", engine_lock="kickdown")) == ("\u2014 mpg", "")
   assert ei.GEAR == "\u2699" and ei.LOCK_COLOR["locked"] == (159, 240, 196, 255) and "kickdown" not in ei.LOCK_COLOR
   assert ei.RPM_FULL == 6000.0 and ei.RPM_COLOR == (199, 174, 247, 255)
+
+
+def test_bar_values_are_written_with_their_units():
+  assert ei.rpm_text(2384.0) == "2380 rpm" and ei.rpm_text(None) == "\u2014 rpm" and ei.rpm_text(12345.0) == "9990 rpm"
+  assert ei.kw_text(24.4) == "24 kW" and ei.kw_text(0.2) == "0 kW" and ei.kw_text(None) == "\u2014 kW"
+  assert ei.kw_text(-6.4, signed=True) == "-6 kW" and ei.kw_text(8.0, signed=True) == "+8 kW" and ei.kw_text(-0.2, signed=True) == "0 kW"

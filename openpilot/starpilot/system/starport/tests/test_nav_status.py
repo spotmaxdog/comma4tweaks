@@ -175,6 +175,20 @@ def test_distance_updates_respect_the_cars_minimum_interval():
   assert [kind for _, kind, _ in session.sent] == [ns.NAV_DISTANCE, ns.NAV_CURRENT_POSITION]
 
 
+def test_a_line_that_changes_every_quarter_second_is_sent_at_most_once_a_second(nav):
+  stream, session, feed, now = nav
+  start(stream, session, now)
+  feed.value = GUIDING
+  tick(stream, now)
+  session.sent.clear()
+  for i in range(12):  # the engine speed on the line changes every 0.25 s
+    feed.value = {**GUIDING, 'road': f'1.2s {2380 + i * 10}*'}
+    tick(stream, now, 0.25)
+  turns = [parse_fields(body)[1][0] for _, kind, body in session.sent if kind == ns.NAV_TURN]
+  assert turns == [b'1.2s 2410*', b'1.2s 2450*', b'1.2s 2490*']  # the newest line in each 1 s slot
+  assert [kind for _, kind, _ in session.sent].count(ns.NAV_TURN) == 3
+
+
 def test_image_head_units_get_the_turn_arrow_at_their_size():
   session, feed, now = Session(navigation={'type': ns.TYPE_IMAGE, 'image_width': 64, 'image_height': 64}), Feed(), [100.0]
   stream = ns.NavStatus.create(session, lambda *a, **k: None, feed=feed, clock=lambda: now[0])

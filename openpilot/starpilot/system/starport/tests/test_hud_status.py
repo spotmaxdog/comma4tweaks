@@ -11,6 +11,12 @@ from openpilot.starpilot.system.starport.wire import parse_fields
 
 BASE = dict(speed=30.0, standstill=False, lead=None, enabled=True, long_active=True, lat_active=True, a_target=0.0,
             should_stop=False, source='cruise', force_stop=False)
+NB = '\u00a0'
+
+
+def hud(head='', rpm='', lock=NB):
+  """The car's 13 characters, right-justified: the state in 4, the mpg's place empty, engine speed in 4, the gear sign."""
+  return head.ljust(4, NB) + ' ' + NB * 2 + ' ' + rpm.rjust(4, NB) + lock
 
 
 def run(status, start_s, seconds, **changes):
@@ -21,25 +27,28 @@ def run(status, start_s, seconds, **changes):
 
 
 @pytest.mark.parametrize('changes,text,distance', [
-  ({}, hs.CRUISING, 0.0),
-  ({'lead': 45.0}, 'Car 1.5s', 45.0),
-  ({'lead': 120.0}, hs.CRUISING, 120.0),
-  ({'lead': 24.0}, 'Car 0.8s', 24.0),
-  ({'lead': 15.0}, 'Close 0.5s', 15.0),
-  ({'lead': 6.0, 'speed': 4.0}, 'Car 1.5s', 6.0),
-  ({'lead': 2.0, 'speed': 0.8}, hs.FOLLOWING, 2.0),
+  ({}, hud(), 0.0),
+  ({'lead': 45.0}, hud('1.5s'), 45.0),
+  ({'lead': 120.0}, hud(), 120.0),
+  ({'lead': 24.0}, hud('0.8s'), 24.0),
+  ({'lead': 15.0}, hud('0.5s'), 15.0),
+  ({'lead': 6.0, 'speed': 4.0}, hud('1.5s'), 6.0),
+  ({'lead': 2.0, 'speed': 0.8}, hud(), 2.0),
   ({'lead': 45.0, 'a_target': -1.0, 'source': 'lead0'}, hs.SLOW_LEAD, 45.0),
   ({'a_target': -1.0, 'source': 'e2e'}, hs.SLOWING, 0.0),
   ({'a_target': -1.0, 'source': 'e2e', 'should_stop': True}, hs.STOPPING, 0.0),
   ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2}, hs.STOPPING, 0.0),
   ({'a_target': -1.0, 'source': 'e2e', 'model_end': 8.0}, hs.SLOWING, 0.0),
-  ({'a_target': 0.0, 'source': 'e2e', 'model_end': 0.2}, hs.CRUISING, 0.0),
+  ({'a_target': 0.0, 'source': 'e2e', 'model_end': 0.2}, hud(), 0.0),
   ({'a_target': -1.0, 'force_stop': True}, hs.STOPPING, 0.0),
-  ({'standstill': True, 'speed': 0.0, 'should_stop': True, 'lead': 5.0}, hs.STOPPED, 5.0),
-  ({'enabled': False, 'long_active': False, 'lat_active': False, 'lead': 45.0}, hs.OFF, 45.0),
-  ({'long_active': False}, hs.STEERING_ONLY, 0.0),
+  ({'standstill': True, 'speed': 0.0, 'should_stop': True, 'lead': 5.0}, hud(hs.STOPPED), 5.0),
+  ({'enabled': False, 'long_active': False, 'lat_active': False, 'lead': 45.0}, hud(hs.OFF), 45.0),
+  ({'long_active': False}, hud(hs.STEERING_ONLY), 0.0),
   ({'long_active': False, 'gas': True}, hs.GAS, 0.0),
   ({'long_active': False, 'lat_active': False}, hs.PAUSED, 0.0),
+  ({'rpm': 2384.0, 'locked': True}, hud('', '2380', hs.LOCKED), 0.0),
+  ({'lead': 45.0, 'rpm': 750.0, 'locked': True}, hud('1.5s', '750', hs.LOCKED), 45.0),
+  ({'long_active': False, 'rpm': 12345.0}, hud(hs.STEERING_ONLY, '9990'), 0.0),
   ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2, 'model_stop': 70.0}, hs.STOPPING, 70.0),
   ({'a_target': -1.0, 'source': 'e2e', 'model_end': 0.2, 'model_stop': 70.0, 'lead': 45.0}, hs.STOPPING, 45.0),
 ])
@@ -54,15 +63,24 @@ def test_a_lead_that_blinks_does_not_blink_the_display_and_a_gone_one_goes():
   status = hs.DriveStatus()
   run(status, 100.0, 3.0, lead=45.0)
   out = status.update(103.25, **BASE)
-  assert (out['road'], out['distance']) == ('Car 1.5s', 45.0)
+  assert (out['road'], out['distance']) == (hud('1.5s'), 45.0)
   out = run(status, 103.5, 2.0)
-  assert (out['road'], out['distance']) == (hs.CRUISING, 0.0)
+  assert (out['road'], out['distance']) == (hud(), 0.0)
 
 
 def test_openpilot_letting_go_shows_at_once():
   status = hs.DriveStatus()
   run(status, 100.0, 3.0, lead=45.0)
-  assert status.update(103.25, **{**BASE, 'enabled': False, 'long_active': False, 'lat_active': False})['road'] == hs.OFF
+  assert status.update(103.25, **{**BASE, 'enabled': False, 'long_active': False, 'lat_active': False})['road'] == hud(hs.OFF)
+
+
+def test_the_gear_sign_waits_for_the_lock_to_settle_and_holds_its_place():
+  status = hs.DriveStatus()
+  assert run(status, 100.0, 1.0, rpm=2380.0, locked=False)['road'] == hud('', '2380')
+  assert status.update(101.25, **{**BASE, 'rpm': 2380.0, 'locked': True})['road'] == hud('', '2380')  # not yet: 0.25 s
+  assert status.update(101.5, **{**BASE, 'rpm': 2380.0, 'locked': True})['road'] == hud('', '2380')
+  assert status.update(101.75, **{**BASE, 'rpm': 2380.0, 'locked': True})['road'] == hud('', '2380', hs.LOCKED)
+  assert len(hud('', '2380', hs.LOCKED)) == hs.WIDTH
 
 
 @pytest.mark.parametrize('meters,metric,expected', [
@@ -90,10 +108,15 @@ def test_reader_uses_fresh_messages_only(monkeypatch):
   bus = Bus(now[0])
   read = hs.DriveReader(bus, NS(get_bool=lambda _: False))
   snap = read()
-  assert (snap['road'], snap['display']) == ('Car 1.5s', (150000, ns.UNIT_FEET))
+  assert (snap['road'], snap['display']) == (hud('1.5s'), (150000, ns.UNIT_FEET))
   bus.logMonoTime['longitudinalPlan'] = 1  # the plan is gone: nothing about slowing, the rest stays
   bus['longitudinalPlan'].aTarget = -3.0
-  assert read()['road'] == 'Car 1.5s'
+  assert read()['road'] == hud('1.5s')
+  bus['carControl'].longActive = False  # steering only: the engine speed fits after LKAS
+  bus['carState'].deprecated = NS(engineRpm=2384.0)
+  assert read()['road'] == hud('LKAS', '2380')
+  bus['carControl'].longActive = True
+  del bus['carState'].deprecated
   for name in ('carState', 'carControl', 'selfdriveState', 'radarState'):
     bus.logMonoTime[name] = now[0] - 1_100_000_000
     assert read() is None
@@ -108,7 +131,7 @@ def test_it_reaches_the_car_in_the_turn_messages():
   feed.value = {**snap, 'metric': False, 'display': hs.lead_display(36.6, False)}
   tick(stream, now)
   sent = {kind: parse_fields(body) for _, kind, body in session.sent}
-  assert sent[ns.NAV_TURN] == {1: [b'Car 1.2s'], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
+  assert sent[ns.NAV_TURN] == {1: [hud('1.2s').encode()], 2: [ns.SIDE_UNSPECIFIED], 3: [ns.EVENT_STRAIGHT]}
   assert (sent[ns.NAV_DISTANCE][3], sent[ns.NAV_DISTANCE][4]) == ([120000], [ns.UNIT_FEET])
 
 
@@ -168,7 +191,7 @@ def test_the_seconds_change_at_most_once_a_second_and_do_not_flicker():
   run(status, 100.0, 3.0, lead=36.0)
   for i in range(40):  # 1.17 to 1.23 s
     seen.append(status.update(103.25 + i * .25, **{**BASE, 'lead': 36.0 + (-1) ** i})['road'])
-  assert set(seen) == {'Car 1.2s'}
+  assert set(seen) == {hud('1.2s')}
   seen = [status.update(120.0 + i * .25, **{**BASE, 'lead': 36.0 + i})['road'] for i in range(40)]
   changes = [i for i in range(1, 40) if seen[i] != seen[i - 1]]
   assert len(changes) >= 5 and min(b - a for a, b in zip(changes, changes[1:])) >= 4

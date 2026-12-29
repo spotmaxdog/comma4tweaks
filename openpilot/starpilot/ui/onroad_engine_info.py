@@ -6,9 +6,9 @@ from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.onroad_customization import ENGINE_WIDGET, placement, rgba, widget_size
 from openpilot.starpilot.ui.onroad_widget_style import draw_widget_frame
 
-LOCK_TEXT = {"locked": "LOCKED", "kickdown": "KICKDOWN", "off": "ENGINE OFF"}  # lockup_state(); unknown shows a dash
-GEAR = "\u2699"  # the kickdown state is drawn as this cog, not the word
-LOCK_COLOR = {"locked": (159, 240, 196, 255), "kickdown": (255, 180, 94, 255), "off": (127, 216, 255, 255)}  # green, orange, blue
+LOCK_TEXT = {"locked": "LOCKED", "off": "ENGINE OFF"}  # lockup_state(); kickdown shows nothing, unknown shows a dash
+GEAR = "\u2699"  # locked (clutch closed, direct drive) is drawn as this cog instead of the word
+LOCK_COLOR = {"locked": (159, 240, 196, 255), "off": (127, 216, 255, 255)}  # green, blue
 DASH_COLOR = (154, 163, 181, 255)
 EV_COLOR = (127, 216, 255, 255)
 POWER_FULL_KW = 60.0           # a full bar; the most seen at the wheels was 61 kW
@@ -31,18 +31,20 @@ def mpg_text(mpg: str) -> str:
 
 
 def engine_parts(state) -> tuple[str, str, str]:
-  """Engine speed, the instantaneous mpg and the lockup state (a dash when unknown)."""
-  return rpm_text(state.engine_rpm), mpg_text(state.engine_mpg), LOCK_TEXT.get(state.engine_lock, "\u2014")
+  """Engine speed, the instantaneous mpg and the lockup state: "" for kickdown, a dash when unknown."""
+  lock = "" if state.engine_lock == "kickdown" else LOCK_TEXT.get(state.engine_lock, "\u2014")
+  return rpm_text(state.engine_rpm), mpg_text(state.engine_mpg), lock
 
 
 def engine_lines(state) -> tuple[str, str]:
-  """Engine speed, then the instantaneous mpg and the lockup state; kickdown is the gear icon alone."""
+  """Engine speed, then the instantaneous mpg and the lockup state; locked is the gear icon alone, kickdown shows nothing."""
   first, mpg, lock = engine_parts(state)
-  return first, f"{mpg}  {GEAR if state.engine_lock == 'kickdown' else lock}"
+  lock = GEAR if state.engine_lock == "locked" else lock
+  return first, f"{mpg}  {lock}" if lock else mpg
 
 
 def draw_gear(cx: float, cy: float, radius: float, color: rl.Color) -> None:
-  """A cog for the kickdown state."""
+  """A cog for the locked (clutch closed) state."""
   body = radius * 0.66
   rl.draw_ring(rl.Vector2(cx, cy), radius * 0.34, body, 0.0, 360.0, 32, color)
   for i in range(8):
@@ -97,9 +99,9 @@ def render_engine_info(fonts, state, center_shift=0):
   mpg_color = rl.Color(*EV_COLOR) if mpg == "EV" else rl.Color(*DASH_COLOR) if mpg.startswith("\u2014") else color
   fonts.draw(mpg, FontRole.SEMI_BOLD, small, x + pad, line_y, mpg_color)
   after = x + pad + fonts.measure(mpg + "  ", FontRole.SEMI_BOLD, small).width
-  if state.engine_lock == "kickdown":
-    draw_gear(after + px * 0.36, line_y + px * 0.52, px * 0.34, rl.Color(*LOCK_COLOR["kickdown"]))
-  else:
+  if state.engine_lock == "locked":
+    draw_gear(after + px * 0.36, line_y + px * 0.52, px * 0.34, rl.Color(*LOCK_COLOR["locked"]))
+  elif lock:
     lock_color = LOCK_COLOR.get(state.engine_lock, DASH_COLOR) if lock != "\u2014" else DASH_COLOR
     fonts.draw(lock, FontRole.SEMI_BOLD, small, after, line_y, rl.Color(*lock_color))
   draw_power_bars(x + pad, y, width - 2 * pad, height, large,

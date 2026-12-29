@@ -16,7 +16,7 @@ A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A 
 - **Steady throttle behind a radar lead** — one slow gas instead of pulsing between coast and push; a slowing lead cuts the gas; no push after a hold releases.
 - **Calmer following** — chosen gaps 0.9 / 1.2 / 1.5 s at highway speed; coast first for a far, slower car; the chosen gap wins over the model's mild request.
 - **Coast instead of a light brake** — a brake request the brakes can't give softly becomes a zero-torque coast; one short brake dip during a lane change on an empty road.
-- **Downhill brake taps become a coast; shallow brakes ramp in** (the newest commit) — a brake request needs a real decel plan; −0.40 to −1.05 m/s² ramps in like the regen paddle.
+- **Downhill brake taps become a coast; shallow brakes ramp in** (`accord-downhill-taps` only) — a brake request needs a real decel plan; −0.40 to −1.05 m/s² ramps in like the regen paddle.
 - **Stop safety** — stops about 5 m behind a stopped lead; an 8 s standstill auto-resume window; creep braking so the hybrid doesn't crawl into the car ahead; queue move-up keeps the stop line; a stop latch.
 - **Hard-braking lead fixes** — uses the nearer of the model's and the radar's forecast; plans from the real speed while braking; brake-onset relief fades behind an urgent lead; an emergency brake builds at 10 m/s³ at most when there is time to spare.
 - **Traffic personality** — a fourth distance-button personality: shorter low-speed gap, gap filling, quicker gas.
@@ -27,7 +27,9 @@ A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A 
 
 - **Acceleration bar** (green up, red down, cyan for zero-torque glide), **confidence as a 0–100 number**, unitless distances and brighter camera video — on the comma screen and the Android Auto screen.
 - **Stoplight timer**, **gap meter**, **"why the car is slowing" notes**, lead/stop numbers above the lead line.
-- **Head-up display** shows openpilot's status, seconds behind the lead, instantaneous mpg, engine rpm and a lockup sign instead of the route (fitted to 13 characters).
+- **Head-up display** shows openpilot's state (seconds behind the lead, `LKAS`, `Off`, `Stop`, or the note words), engine rpm and a `*` lockup sign instead of the route (13 characters, right-justified, at most one update a second).
+- **Engine widget** on the comma screen and the Android Auto screen (default on): instantaneous mpg and the lockup cog on top, then bars for engine speed, engine power and battery power (assist, or charge/regen), each with its value written inside; it sits directly above the turn-by-turn card.
+- **Hybrid battery diagnostics** — a read-only UDS logger (Mode 22 DIDs on the HV battery ECU and PCM, plus OBD Mode 01 PIDs) behind a narrow panda safety allowlist; logs to `/data/hybrid_uds/`.
 - **Driver monitoring alerts 3× slower**, with an attentiveness score.
 - **Turn card and route line held through short GPS gaps**; standstill flicker fixes; the C4 settings screen stays open while parked.
 
@@ -38,9 +40,9 @@ A custom comma 4 build for a **2018–22 Honda Accord Hybrid** (classic Bosch-A 
 
 **Tooling**
 
-- Parked HUD symbol test, hybrid CAN analysis tools, intersection log, hill-preview daemon (grade ahead from a ground map), declutch learning.
+- Parked HUD symbol test, hybrid CAN analysis tools, intersection log, hill-preview daemon (grade ahead from a ground map), declutch learning, read-only hybrid UDS logger (`hybrid_uds_logger.py`), power-split calculation (`power.py`).
 
-Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small subset of the fixes, and other cars behave like upstream. The changes are pure Python plus tests — nothing in safety or firmware — and many features are marked *simulated only*; the newest branch has not been driven yet.
+Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small subset of the fixes, and other cars behave like upstream. Almost everything is pure Python plus tests; the one exception is the hybrid UDS logger's narrow, read-only allowlist in the Honda panda safety table (`opendbc_repo/opendbc/safety/modes/honda.h`) and pandad's XCP TX channel (C++) — see [Do you need to compile?](#do-you-need-to-compile). Many features are marked *simulated only*; the newest tip was installed on the owner's comma on 2026-12-29, and the downhill brake-tap change has not been driven yet.
 
 ---
 
@@ -72,8 +74,8 @@ Everything is gated to the car: a non-Accord Bosch-A Honda gets only a small sub
 ## Read this first
 
 - **What it is.** Eighteen branches of custom work on top of [`Biscuit-Labs/openpilot`](https://github.com/Biscuit-Labs/openpilot) (branch `Honda-ATM-Testing`), mostly tuning for one car: a 2018–22 Honda Accord Hybrid on the classic Bosch-A radar harness with openpilot longitudinal. Most features are gated to that car; a few apply to any verified Bosch-A Honda; everything else behaves like upstream.
-- **What it is not.** A supported release, or affiliated with comma.ai, StarPilot or Biscuit-Labs. It was tuned on one car to one driver's taste; many features are marked *simulated only*, and the newest branch has not been driven yet. You are the driver: openpilot is a Level 2 driver-assistance system and you stay responsible for the car.
-- **What changed.** Pure Python plus tests, Param keys in `openpilot/common/params_keys.h`, and the adapted-file pin in `openpilot/starpilot/longitudinal/upstream/provenance.json`. Nothing under `opendbc_repo/opendbc/safety/` or `panda/`.
+- **What it is not.** A supported release, or affiliated with comma.ai, StarPilot or Biscuit-Labs. It was tuned on one car to one driver's taste; many features are marked *simulated only*, the newest tip was installed on the owner's comma on 2026-12-29, and the downhill brake-tap change has not been driven yet. You are the driver: openpilot is a Level 2 driver-assistance system and you stay responsible for the car.
+- **What changed.** Mostly pure Python plus tests, Param keys in `openpilot/common/params_keys.h`, and the adapted-file pin in `openpilot/starpilot/longitudinal/upstream/provenance.json`. Nothing under `panda/`; the one safety change is a read-only UDS allowlist in `opendbc_repo/opendbc/safety/modes/honda.h` (with `openpilot/selfdrive/pandad/xcp_tx_channel.h`, C++) for the hybrid UDS logger — see [Safety code](#building-and-the-build-receipt).
 - **Where the code is.** The default branch `main` holds only `LICENSE` and this README. The code is in the branches — start with `accord-downhill-taps` (the newest tip) or `next-20261228` (one commit earlier).
 - **Commit IDs differ.** Before publishing, the owner's commit e-mails — and the `Claude <noreply@anthropic.com>` author on some upstream commits — were rewritten to `terry@localhost`. Almost every commit after 2026-10-28 therefore has a different hash here, upstream ones included; only the first 99 commits (2026-10-17 → 10-28) keep their upstream hashes. **Identify commits by branch, date, subject and path — never by a SHA copied from somewhere else.**
 
@@ -91,7 +93,7 @@ commaai/openpilot                    upstream openpilot (0.11.x)
 - **commaai/openpilot** — upstream. `upstream-sync.json` pins the commaai baseline commit (`ad4c9cdf1857034bb06c12e4b0cfba093e6ae3d6`) and each vendored folder (`opendbc_repo`, `panda`, `msgq_repo`, `rednose_repo`, `teleoprtc_repo`, `tinygrad_repo`, `mapd_repo`, `jetlink_repo`).
 - **StarPilot** (`StarPilotHQ/StarPilot`) — community fork family for comma 3 / 3X / 4. `RELEASES.md` calls it StarPilot 7.0 "Domathon" development with the openpilot 0.11.x rebase still in progress. Adds StarPort (Android Auto projection), Galaxy (browser companion, port 8082), Soloist (Spotify / phone audio), navigation, Enhanced Stops, custom controllers and models, JetLink.
 - **Biscuit-Labs/openpilot** — a Honda-focused fork of StarPilot. Its history starts at a snapshot commit (2026-10-17, "StarPilot 7.0 snapshot: SecretGoodStarPilot @ 89430a70da"). It adds the Night Star Honda EPS lateral stack, the Honda-ATM work, the Bosch-A XCP radar pipeline (Galaxy → Vehicle Settings → "Set up XCP automatically" / "Lock XCP (back to stock)", parked only), and a separate `Honda-PTM-*` release line (`docs/BRANCH_WORKFLOW.md`). **`Honda-ATM-Testing`** is its Honda integration branch and the base of everything here. Upstream install: Custom Software → `installer.comma.ai/Biscuit-Labs/Honda-ATM-Testing`.
-- **spotmaxdog/comma4tweaks** — this repository: about 115 owner commits (2026-12-12 → 2026-12-28; authors `terry`, `Ubuntu`, `Claude`, e-mail `terry@localhost`) on top of `Honda-ATM-Testing`, with upstream merged in several times. Upstream PRs by `EdwardApollo`, `trung791997`, `JamesL787`, `Peter Nguyen`, `RiskyBiscuit-arc` — and by `Claude` (e.g. the upstream "Honda XCP Anchor-Only" commits of 2026-12-21, which also show as `Claude <terry@localhost>` here) — came in through merges and are **not** the owner's work.
+- **spotmaxdog/comma4tweaks** — this repository: about 122 owner commits (2026-12-12 → 2026-12-29; authors `terry`, `Ubuntu`, `Claude`, e-mail `terry@localhost`) on top of `Honda-ATM-Testing`, with upstream merged in several times. Upstream PRs by `EdwardApollo`, `trung791997`, `JamesL787`, `Peter Nguyen`, `RiskyBiscuit-arc` — and by `Claude` (e.g. the upstream "Honda XCP Anchor-Only" commits of 2026-12-21, which also show as `Claude <terry@localhost>` here) — came in through merges and are **not** the owner's work.
 
 ---
 
@@ -101,8 +103,8 @@ Newest and most useful first. "Build from it?" is the short answer; details foll
 
 | Branch | Tip date | Status | Base | What it is | Build from it? |
 | --- | --- | --- | --- | --- | --- |
-| **`accord-downhill-taps`** | 2026-12-28 | **active — newest tip** | `next-20261228` + 1 commit | The whole Accord work plus the downhill brake-tap / paddle-ramp fix. Laptop only, not yet driven. | **Yes — recommended.** |
-| **`next-20261228`** | 2026-12-28 | **active** | upstream `Honda-ATM-Testing` + merges up to 2026-12-27 | The main Accord line: Drive with Load, lead hold, stop safety, Traffic personality, UI widgets, HUD, StarPort fixes. | Yes (the same minus the last fix). |
+| **`accord-downhill-taps`** | 2026-12-29 | **active — newest tip** | `next-20261228` + 1 commit | The whole Accord work plus the downhill brake-tap / paddle-ramp fix, the engine widget, the HUD engine speed and gear, and the hybrid UDS logger. Installed on the owner's comma 2026-12-29; the downhill brake-tap change not yet driven. | **Yes — recommended.** |
+| **`next-20261228`** | 2026-12-29 | **active** | upstream `Honda-ATM-Testing` + merges up to 2026-12-27 | The main Accord line: Drive with Load, lead hold, stop safety, Traffic personality, UI widgets, engine widget, HUD, StarPort fixes, hybrid UDS logger. | Yes (the same minus the downhill brake-tap fix). |
 | `next-20261227-noclose` | 2026-12-27 | checkpoint | `next-20261227` − close-up | Accord work + Traffic + FarCoast, without the Dec 28 changes. | Only for the pre-Dec-28 state. |
 | `next-20261227` | 2026-12-27 | superseded | `nav-hold-20261227` | First Traffic + FarCoast, plus a dropped "close up to the gap" experiment. | No — use `noclose` or newer. |
 | `nav-hold-20261227` | 2026-12-27 | checkpoint | `hud-mpg-20261227` | Turn card / route line held through GPS gaps; HUD fitted to 13 characters. | No — history. |
@@ -128,7 +130,7 @@ drive-with-load (12-14) → dwl-integrate (12-14) → starport-aa-fixes (12-15) 
   → stoplight-timer (12-16) → aa-onroad-port (12-16) → merge-upstream-225165aa (12-20) → merge-testing-d9e36de0 (12-22)
        └── braking-steady-hold (12-24) → braking-review-fixes (12-24, 2 of 4 kept)   [merged into the main line 12-24]
   → merge-testing-3b1bb549 (12-27) → hud-mpg-20261227 (12-27) → nav-hold-20261227 (12-27)
-  → next-20261227 (12-27) → next-20261227-noclose (12-27) → next-20261228 (12-28) → accord-downhill-taps (12-28)  ← tip
+  → next-20261227 (12-27) → next-20261227-noclose (12-27) → next-20261228 (12-29) → accord-downhill-taps (12-29)  ← tip
 ```
 
 ---
@@ -137,7 +139,7 @@ drive-with-load (12-14) → dwl-integrate (12-14) → starport-aa-fixes (12-15) 
 
 ### `accord-downhill-taps` — the newest tip (recommended)
 
-`next-20261228` plus one commit: *"Accord: downhill brake taps are a coast, and shallow brake requests ramp in like the regen paddle"* (2026-12-28). **Laptop only — not yet driven.**
+`next-20261228` plus one commit: *"Accord: downhill brake taps are a coast, and shallow brake requests ramp in like the regen paddle"* (2026-12-28). **Installed on the owner's comma on 2026-12-29 (device commit `ad3737d5`, same changes); the downhill brake-tap change itself has not been driven yet.**
 
 - **Downhill brake taps become a coast.** A brake request used to add the brake bit, brake lights, a 1.5 s hold and a release gas ramp for the same decel the coast already gives — and on a descent the hill term alone was tripping it. Now the brake edge starts only when the planner asks for at least **0.02 m/s²** of decel (`BOSCH_A_BRAKE_PLAN_MIN`, `BoschABrakeEdge(plan_min=…)` in `opendbc_repo/opendbc/car/honda/bosch_longitudinal.py`). Accord only; other Bosch-A cars keep the old rule.
 - **Shallow brake requests ramp in like the regen paddle.** For a new brake onset with a request between **−1.05 and −0.40 m/s²** (above 3 m/s, not stopping, not a hard lead), `ShallowBrakeRamp` starts at `max(request, −0.45)` and ramps at **0.6 m/s²/s** toward the request; deeper, urgent or low-speed requests pass through in full. It only shapes `ACCEL_COMMAND` on the Accord.
@@ -146,11 +148,13 @@ drive-with-load (12-14) → dwl-integrate (12-14) → starport-aa-fixes (12-15) 
 
 **How to use:** take this branch as your base. On `next-20261228`, cherry-pick the single commit (or copy the diff and tests). Inert on a non-Accord Bosch-A Honda.
 
+**The 13 commits newest on both active branches** (2026-12-28 17:23 → 2026-12-29 07:57) are described once, under [`next-20261228`](#next-20261228--the-main-accord-line) below: the HUD engine speed and gear with a one-update-a-second cadence, the engine widget with its power split, and the read-only hybrid UDS logger with its panda safety allowlist.
+
 ---
 
 ### `next-20261228` — the main Accord line
 
-The owner's daily-driver Accord Hybrid line as of 2026-12-28 morning: upstream `Honda-ATM-Testing` (base tip 2026-12-24), upstream merged several times — ending with upstream's 2026-12-27 tip (PR #405: Accord angle mode, Quicker Unwind, XCP radar lead gate, card control settings, AOL late-source hold, Galaxy drives, XCP fixes) — plus about 115 owner commits (2026-12-12 → 2026-12-28).
+The owner's daily-driver Accord Hybrid line as of 2026-12-29: upstream `Honda-ATM-Testing` (base tip 2026-12-24), upstream merged several times — ending with upstream's 2026-12-27 tip (PR #405: Accord angle mode, Quicker Unwind, XCP radar lead gate, card control settings, AOL late-source hold, Galaxy drives, XCP fixes) — plus about 122 owner commits (2026-12-12 → 2026-12-29).
 
 **Car gate.** Most features need a **10th-gen Accord Hybrid on the classic Bosch-A radar harness with openpilot longitudinal** (`accord_bosch_a` / `bosch_a_accord_hybrid`, built on `bosch_a_harness`). A few apply to **any verified Bosch-A Honda with radar** (`long_tuning_active`): HighwayFollow, Set Speed Assist in bends, HardLeadPaths, BrakingStartSpeed, StoppedLeadShift, the 5 m stop gap, the Stock Brake Feel fixes. Everything else is upstream.
 
@@ -181,7 +185,10 @@ The owner's daily-driver Accord Hybrid line as of 2026-12-28 morning: upstream `
 - **Lead and stop numbers** above the lead line and beside the stop line, drawn last.
 - **Standstill flicker fixes** (`standstill.py`, `looks_stopped()` under 0.1 m/s for displays only; the C4 settings screen stays open while parked).
 - **Turn card and route line held through short GPS gaps** (`guidance_hold.py`, up to 20 s; dropped 25 m past the turn).
-- **Head-up display** (`hud_status.py`, `hud_symbols.py`, `fuel.py`) — the car's head unit turn-by-turn channel now carries driving status instead of the route, **13 characters wide**: `Off`, `LKAS`, `Gas override`, `Paused`, `Stop`, `Stopping`, `Slow for car`, `Slowing`; following/close/cruising show the seconds behind the lead (`1.2s`). On the status lines after a space: **instantaneous mpg** (right-aligned in 2, or a bolt when no fuel is used) from CAN 804 bus 1 `TRIP_FUEL_CONSUMED` (0.1 mL per count), **engine rpm** (nearest 10) in 4, and `*` while the hybrid's lockup clutch is closed. Plain spaces separate the fields (2026-12-28); non-breaking spaces pad empty places inside each field. The note words fill the line and carry no mpg/rpm. Parked symbol test: while `/data/honda_hud_symbols` exists and the car is in Park, the HUD steps through every symbol once.
+- **Head-up display** (`hud_status.py`, `hud_symbols.py`, `fuel.py`) — the car's head unit turn-by-turn channel carries driving status instead of the route, **13 characters, right-justified**: the state in the first 4 columns (seconds alone while following, `1.2s` / `0.5s`; blank on the open road; `LKAS`, `Off`, `Stop`; the note words `Slow for car`, `Slowing`, `Stopping`, `Gas override`, `Paused` take the whole line), the mpg's place left empty (mpg moved to the engine widget), **engine rpm** right-aligned in 4 (nearest 10, capped at 9990) from `carState.engineRpm`, and `*` while the hybrid's lockup clutch is closed (0.5 s settle). Non-breaking spaces hold the empty places so the numbers do not move. `nav_status.py` sends at most one navigation update per channel interval (1 s on the Honda) — a changed line brings the distance along, otherwise the distance goes alone — which is the fix for the route-51 HUD flood (the old code sent four messages per 0.25 s text change). Parked symbol test: while `/data/honda_hud_symbols` exists and the car is in Park, the HUD steps through every symbol once.
+- **Engine widget** (`onroad_engine_info.py`, `power.py`, `onroad_customization.py`, `projection_layout.py`) — an optional on-road widget, default on, large **340 × 190** at (1230, 155) directly above the turn-by-turn card (10 px gap, same stack on the Android Auto layout); compact 150 × 50. Top line: instantaneous mpg plus the lockup indicator — a green cog when the clutch is closed (direct drive), nothing on kickdown, `ENGINE OFF`, or a dash. Three bars with the value written inside each: **engine speed** (0–6000 rpm, purple, `2380 rpm`), **engine power** (0–60 kW, orange, `24 kW`) and **battery power** (blue right of centre when assisting, green left when charging or regening, `+8 kW` / `-6 kW` / `0 kW`). Customization document version 25; saved layouts at the old 116 px or 150 px stack heights re-stack automatically.
+- **Power split from CAN** (`openpilot/starpilot/system/starport/power.py`) — display only, no OBD needed: wheel power from axle torque **T130** (0x130 bus 1, bytes 0–1, Nm) × 3.00 N/Nm × speed; engine power from the **0x324** trip fuel counter (0.1 mL a count) × 0.36 L/h per count/s × 2.9 kW per L/h (about 31 % efficiency); battery power = wheel − engine. Checked against the owner's route 51: +61 kW and −53 kW peaks at the wheels, an EV launch with the engine at 0, and a locked cruise with the engine charging.
+- **Hybrid UDS logger** (`openpilot/starpilot/car/honda/hybrid_uds_logger.py`, `xcp_tx_channel.py`, `openpilot/selfdrive/pandad/xcp_tx_channel.h`, `opendbc_repo/opendbc/safety/modes/honda.h`) — a managed process (`hybrid_uds`) on Honda Bosch cars while on-road, **read-only**: polls a DID table on bus 1 through the local XCP/UDS TX channel (pandad now accepts four more addresses besides the XCP CTO), reassembles ISO-TP replies from raw `can` events and writes one JSON line per poll (raw hex + decoded values) to `/data/hybrid_uds/hybrid-<date>.jsonl`, keeping the newest 30 files. Jobs: Mode 22 reads of HV battery ECU DIDs (`0x202A` SOC / current / voltage, `0x2028` cell voltages, `0x202C` temperatures, `0x2012` / `0x2010` / `0x2001` power, current and generator speed, PCM `0x26xx` blocks logged raw) and OBD Mode 01 single PIDs (`0x5B` SOC, `0x9A` HV voltage / current, RPM, torques, temperatures …) functionally on `0x18DB33F1`. The default `auto` addressing mode cycles functional `0x18DB33F1` / `0x18DBEFF1` / physical per ECU and sticks to the path that last answered. **Why functional:** route 55 got zero replies on physical addresses while driving — the comma's OBD-C port shares a CAN controller with the camera bus, and the OBD multiplexer returns to the camera bus after openpilot's start-up fingerprint window (the PCM only answered during it, and answered a functional Mode 22 read on `0x18DB33F1`). Config `/data/hybrid_uds/config.json` (optional); an empty `/data/hybrid_uds/disabled` file or `"enabled": false` turns it off. **Panda safety:** a narrow allowlist on bus 1 for `0x18DA01F1` (HV battery ECU), `0x18DA0EF1` (PCM), `0x18DB33F1` and `0x18DBEFF1` — only Mode 22 single-frame reads (`03 22 …`), OBD Mode 01 single-PID reads (`02 01 …`), ISO-TP flow control CTS (`30 …`) and exact tester present (`02 3E 80`) pass; session/security/routine control, writes and resets are rejected. Tests: `test_honda.py`, `test_xcp_tx_parse.cc`, `test_xcp_tx_channel.py`, `test_hybrid_uds_logger.py`.
 
 **StarPort (Android Auto projection) and Galaxy**
 
@@ -199,6 +206,8 @@ The owner's daily-driver Accord Hybrid line as of 2026-12-28 morning: upstream `
 | `/data/honda_declutch_map.json` | learned file | written by `DeclutchLearner` |
 | `/data/honda_hill_preview` + `/data/hill_map/` | flag + tiles | hill preview off without both |
 | `/data/honda_hud_symbols` | flag file | parked HUD symbol test; removed when done |
+| Engine widget (`engine_info`) | Appearance / layout settings | on; large 340 × 190, compact 150 × 50 |
+| `/data/hybrid_uds/` | config dir | absent = hybrid UDS logger on with default DIDs; empty `disabled` file or `"enabled": false` = off |
 | `honda_tva_phone_services` / `usb_soft_replug` | StarPort config | `true` / `auto` |
 | SafeMode | Galaxy | must be off for the Traffic button |
 
@@ -206,12 +215,13 @@ The owner's daily-driver Accord Hybrid line as of 2026-12-28 morning: upstream `
 
 - **Stale native Params library.** The committed `libparams_c.so` does not contain the seven owner appearance keys; the owner's code reads/writes those Param files directly (`appearance_preferences.read_visibility`, `saved_document.commit_exact`). If you add a key and use `Params.get/put`, rebuild `libparams_c.so` (`./build --params`) and commit it.
 - **Stale build receipt on every owner branch.** On the active branches the last refresh was an upstream merge on 2026-12-26; older branches were refreshed 2026-12-11 → 12-24; owner commits after the refresh changed protected files. Refresh on yours; a stale receipt is slower, never unsafe.
-- **Simulated-only features.** Most Drive with Load, lead-hold, far-coast, hill-preview, mild-brake, lane-change-dip, Traffic and stop-gap logic says *simulated only / replayed only* in the commit messages. `accord-downhill-taps` is laptop-only.
-- **Owner-specific numbers.** The 1.025 set-speed factor is for the owner's tires; the HUD width and texts fit a 2018 Accord; mpg is not compared with the dash; the `*` lockup sign is unverified.
+- **Simulated-only features.** Most Drive with Load, lead-hold, far-coast, hill-preview, mild-brake, lane-change-dip, Traffic and stop-gap logic says *simulated only / replayed only* in the commit messages. `accord-downhill-taps`'s downhill brake-tap change has not been driven yet.
+- **Safety and C++ change, no binaries committed.** The 2026-12-28/29 hybrid UDS commits edit `opendbc_repo/opendbc/safety/modes/honda.h` (panda safety) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). The binaries are **not** committed on these branches; the owner's comma built them natively on the device (`./build`). A fresh clone on a comma or a laptop build needs a full build before the logger can send anything — and a safety change means taking on the full safety qualification (`docs/SAFETY.md`).
+- **Owner-specific numbers.** The 1.025 set-speed factor is for the owner's tires; the HUD width and texts fit a 2018 Accord; mpg is not compared with the dash; the `*` lockup sign is unverified; the power split uses a 0.333 m wheel radius, 3.00 N/Nm and an estimated 2.9 kW per L/h (about 31 % efficiency); the engine widget's 0–60 kW full bar matches the 61 kW peak seen on route 51.
 - **Upstream code inside the branch** (angle mode, `HondaEpsQuickUnwind`, XCP/radar lead gate, card control settings, AOL late source hold, Galaxy drives) came through upstream merges.
-- **Last commit's test report:** Honda tests 4087 passed; full suite 23,019 passed with one known pre-existing failure (`test_control_cycle_timing`) and 17 `projection_menu` AF_UNIX path-length errors that pass with a short results path.
+- **Test reports in the newest commits:** `test_honda` 974 passed and MISRA passed; 55 hybrid UDS logger tests; the engine widget and projection layout tests passed on the laptop (240) and on the comma (99). The full suite last ran on 2026-12-28: 23,019 passed with one known pre-existing failure (`test_control_cycle_timing`) and 17 `projection_menu` AF_UNIX path-length errors that pass with a short results path.
 
-**How to build from it:** branch from it; or cherry-pick the owner commits (author `terry`/`Ubuntu`/`Claude`, 2026-12-12 → 2026-12-28) onto a newer upstream `Honda-ATM-Testing`, taking the opendbc files first (`bosch_longitudinal.py`, `bosch_dwl.py`, `bosch_lead_hold.py`, `bosch_mild_brake.py`, `bosch_lane_change_dip.py`, `bosch_resume_window.py`, `bosch_creep_approach.py`, `bosch_low_speed_brake.py`, `brake_onset.py`, `set_speed.py`, `hill_preview.py`), then the planner files, then the card/selfdrived hooks, Params, and UI/StarPort. Run the tests listed in the [LLM file map](#for-an-llm-working-in-this-repository) and create the `/data` flag files you want.
+**How to build from it:** branch from it; or cherry-pick the owner commits (author `terry`/`Ubuntu`/`Claude`, 2026-12-12 → 2026-12-29) onto a newer upstream `Honda-ATM-Testing`, taking the opendbc files first (`bosch_longitudinal.py`, `bosch_dwl.py`, `bosch_lead_hold.py`, `bosch_mild_brake.py`, `bosch_lane_change_dip.py`, `bosch_resume_window.py`, `bosch_creep_approach.py`, `bosch_low_speed_brake.py`, `brake_onset.py`, `set_speed.py`, `hill_preview.py`), then the planner files, then the card/selfdrived hooks, Params, and UI/StarPort. Run the tests listed in the [LLM file map](#for-an-llm-working-in-this-repository) and create the `/data` flag files you want.
 
 ---
 
@@ -240,7 +250,7 @@ Every one is an ancestor of the active branches (or a side line whose kept parts
 
 ## Build your own
 
-Checked against `accord-downhill-taps` (2026-12-28). Anything from general openpilot practice rather than this repo is marked **(not in this repo)**.
+Checked against `accord-downhill-taps` (2026-12-29). Anything from general openpilot practice rather than this repo is marked **(not in this repo)**.
 
 ### Do you need to compile?
 
@@ -251,9 +261,9 @@ The fork ships a `prebuilt` marker and committed ARM64 binaries, so the comma do
 | Python under `openpilot/starpilot/ui/**`, `starpilot/galaxy/**`, `starpilot/software/**`, `system/ui/**`, `selfdrive/ui/**` | No | Refresh `prebuilt.json` (these paths are excluded from its hash; refreshing is always safe) |
 | Python anywhere else (`opendbc_repo/opendbc/car/honda/*.py`, `starpilot/longitudinal/*.py`, …) | No | Refresh `prebuilt.json` as the **last commit**: `python3 openpilot/common/prebuilt_manifest.py .`, commit only `prebuilt.json` |
 | `openpilot/common/params_keys.h` (new key) | **Partially**: `./build --params` rebuilds `libparams_c.so`; commit it | `python3 tools/laptop_device_build/validate_params_registry.py .` |
-| C/C++/SCons, `panda/`, `opendbc_repo/opendbc/safety/`, `.capnp`, models | **Full build** (`./build`, laptop ARM64 container or on the comma) and commit the binaries | Refresh `prebuilt.json` after; never weaken safety code (`docs/SAFETY.md`) |
+| C/C++/SCons, `panda/`, `opendbc_repo/opendbc/safety/`, `selfdrive/pandad/*.h`, `.capnp`, models | **Full build** (`./build`, laptop ARM64 container or on the comma) and commit the binaries | Refresh `prebuilt.json` after; never weaken safety code (`docs/SAFETY.md`). The 2026-12-28/29 hybrid UDS commits are in this row and their binaries are **not** committed |
 
-The owner's own commits are pure Python plus tests and test data, the `params_keys.h` keys and the `provenance.json` pin; the native files that differ on the active branches arrived through upstream merges. That is why the owner never had to compile.
+The owner's own commits are pure Python plus tests and test data, the `params_keys.h` keys and the `provenance.json` pin — **except the 2026-12-28/29 hybrid UDS commits**, which change `opendbc_repo/opendbc/safety/modes/honda.h` (compiled into the panda firmware) and `openpilot/selfdrive/pandad/xcp_tx_channel.h` (pandad C++). Those need a full build: `./build --panda` for the safety firmware and `./build` for pandad (the owner ran `./build` natively on the comma). The other native files that differ on the active branches arrived through upstream merges.
 
 ### Prerequisites
 
@@ -318,7 +328,7 @@ git checkout -B <branch> FETCH_HEAD
 sudo reboot
 ```
 
-Cycle the ignition (or reboot) after switching: several toggles are read once at car start (`AlphaHondaXcpRadarAssist`, `HondaBoschCoast`, `HondaMepsAngleMode`, the Drive with Load flag).
+Cycle the ignition (or reboot) after switching: several toggles are read once at car start (`AlphaHondaXcpRadarAssist`, `HondaBoschCoast`, `HondaMepsAngleMode`, the Drive with Load flag). On the 2026-12-29 tips, run `./build` on the comma after switching (or let the installer build): the hybrid UDS commits change panda safety and pandad C++, and no binaries for them are committed.
 
 **C. Galaxy → Software & Updates.** Moves between commits of your installed branch, **parked only**. Fast Update fetches shallowly and checks `upstream-sync.json`, the AGNOS version, the `prebuilt` marker and the **build receipt**; when it cannot, the updater falls back to the full validated update. Rollback uses `refs/starpilot/previous`.
 
@@ -350,7 +360,7 @@ Do it as the **last commit** and again after every merge; resolve conflicts by r
 
 **Params.** Keys live in `openpilot/common/params_keys.h`; the Python `Params` class loads `libparams_c.so` and raises `UnknownKeyName` for a missing key. Rebuild with `./build --params`, run `python3 tools/laptop_device_build/validate_params_registry.py .`, commit both files. (The owner's seven appearance keys bypass this by reading/writing the Param file directly — `appearance_preferences.read_visibility`, `saved_document.commit_exact`; don't copy that unless you mean to.)
 
-**Safety code.** Do not modify `opendbc_repo/opendbc/safety/` or `panda/` unless you take on full safety qualification (`docs/SAFETY.md`: no openpilot trademark, full safety suite must pass, including new coverage; non-compliance gets you banned from comma.ai servers). The owner's branches do not touch either tree.
+**Safety code.** Do not modify `opendbc_repo/opendbc/safety/` or `panda/` unless you take on full safety qualification (`docs/SAFETY.md`: no openpilot trademark, full safety suite must pass, including new coverage; non-compliance gets you banned from comma.ai servers). The owner's branches leave `panda/` alone; the **one** safety change is the 2026-12-28 read-only UDS allowlist in `opendbc_repo/opendbc/safety/modes/honda.h` for the hybrid UDS logger (four bus-1 addresses; only Mode 22 reads, OBD Mode 01 single-PID reads, ISO-TP flow control and exact tester present pass; everything else is rejected; `test_honda.py` covers allowed and rejected payloads). If you carry it, the full safety suite must pass and you take on that qualification; if you drop the `honda.h` hunk (and the pandad `xcp_tx_channel.h` change), the UDS logger cannot transmit and the rest of the branch is unaffected.
 
 ### Testing
 
@@ -419,6 +429,7 @@ Most tests are pure Python with synthetic inputs and need no car; some need nati
 7. Cereal edits outside `custom.capnp` fail `tools/ci/schema_policy.py`.
 8. Some tests need Node 24, Go 1.25.1, a headless raylib backend, or recorded routes (`--full --download`).
 9. Toggles read once at car start need an ignition cycle; never install while driving or write radar NVM while moving.
+10. The newest tips change panda safety (`honda.h`) and pandad C++ without committed binaries: run `./build` on the device after installing, or the old binaries keep running and the hybrid UDS logger sends nothing.
 
 ### Quick reference
 
@@ -461,13 +472,13 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 
 - `main` = `LICENSE` + this README. Code is in the branches; `accord-downhill-taps` is the tip, `next-20261228` one commit behind. The owner's branches are one linear chain ([Branch map](#branch-map)).
 - This repo is a backup of a clone of `Biscuit-Labs/openpilot`; commit e-mails were rewritten to `terry@localhost`, so **hashes here differ from upstream and from the original clone** (almost every commit after 2026-10-28). Identify commits by branch, date, subject and path.
-- **Owner commits** = author `terry`, `Ubuntu` or `Claude` with e-mail `terry@localhost`, dates 2026-12-12 → 2026-12-28, **not** brought in by an upstream merge. The rewrite also turned 33 earlier upstream `Claude <noreply@anthropic.com>` commits and 10 upstream "Honda XCP Anchor-Only" commits (2026-12-21) into `Claude <terry@localhost>`, so author + date alone over-counts (125 on `accord-downhill-taps` instead of about 115: 107 main line + 8 braking side line). "Merge pull request #NNN …" and "Merge … (build receipt regenerated)" by upstream authors are upstream code.
+- **Owner commits** = author `terry`, `Ubuntu` or `Claude` with e-mail `terry@localhost`, dates 2026-12-12 → 2026-12-29, **not** brought in by an upstream merge. The rewrite also turned 33 earlier upstream `Claude <noreply@anthropic.com>` commits and 10 upstream "Honda XCP Anchor-Only" commits (2026-12-21) into `Claude <terry@localhost>`, so author + date alone over-counts (132 on `accord-downhill-taps` instead of about 122: 114 main line + 8 braking side line). "Merge pull request #NNN …" and "Merge … (build receipt regenerated)" by upstream authors are upstream code.
 - History is a snapshot import: Biscuit-Labs' root commit (2026-10-17) imports StarPilot 7.0; `upstream-sync.json` pins the commaai baseline `ad4c9cdf1857034bb06c12e4b0cfba093e6ae3d6` (not an object here). Do not rebase onto commaai history.
 - `prebuilt.json` is stale on the owner's branches; `libparams_c.so` lacks the seven owner appearance keys (their code reads/writes the Param files directly).
 
 **Rules**
 
-1. Never edit `opendbc_repo/opendbc/safety/` or `panda/` for a feature (`docs/SAFETY.md`).
+1. Never edit `opendbc_repo/opendbc/safety/` or `panda/` for a feature (`docs/SAFETY.md`). The single exception already on the branches is the read-only UDS allowlist in `opendbc_repo/opendbc/safety/modes/honda.h` (four bus-1 addresses, Mode 22 / OBD Mode 01 single-PID reads, flow control and tester present only) — do not widen it.
 2. Never weaken driver monitoring or the excessive-actuation checks (`openpilot/selfdrive/selfdrived/helpers.py`); if a change does (the owner's `monitoring_sensitivity.py` scales timeouts ×3 — deliberate), say so.
 3. Gate new behaviour to the car (`accord_bosch_a`, `bosch_a_harness`, `bosch_a_accord_hybrid`, `long_tuning_active`); put vehicle policy in its own module, not a brand branch of a shared planner.
 4. `openpilot/starpilot/longitudinal/upstream/planner.py` and `upstream/mpc.py` are adapted copies with sha256s pinned in `upstream/provenance.json` (checked by `test_planner_selection.py`). Prefer the subclass `bosch_a_upstream.py`; if you edit the pinned files directly, keep it minimal and update `provenance.json` in the same commit.
@@ -476,18 +487,18 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 7. Params: add the key to `openpilot/common/params_keys.h` **and** rebuild `libparams_c.so` (`./build --params`), or reading it throws `UnknownKeyName`. Without a rebuild, follow the owner's pattern (`params.get_param_path(key)` + `saved_document.commit_exact`).
 8. Finish with the receipt: `python3 openpilot/common/prebuilt_manifest.py .`, commit only `prebuilt.json` as the last commit, check `tools/ci/check_prebuilt_receipt.py --revision HEAD`.
 9. Python 3.12 only; no packages beyond `pyproject.toml`/`uv.lock`.
-10. Say whether a change is static-only, replay-tested, simulated or road-driven. Many owner commits are *simulated only*; `accord-downhill-taps` has not been driven.
+10. Say whether a change is static-only, replay-tested, simulated or road-driven. Many owner commits are *simulated only*; the newest tip is installed on the owner's comma (2026-12-29) and the downhill brake-tap change has not been driven yet.
 
 **File map (where a change goes)**
 
 | Area | Path |
 | --- | --- |
-| Honda car code | `opendbc_repo/opendbc/car/honda/` — `bosch_longitudinal.py`, `bosch_dwl.py`, `bosch_lead_hold.py`, `bosch_mild_brake.py`, `bosch_lane_change_dip.py`, `bosch_resume_window.py`, `bosch_creep_approach.py`, `bosch_low_speed_brake.py`, `brake_onset.py`, `set_speed.py`, `hill_preview.py`, `bosch_a_radar.py`, `carstate.py`, `carcontroller.py`, `interface.py`, `values.py`, `meps/`; tests in `…/tests/` (110 files) |
+| Honda car code | `opendbc_repo/opendbc/car/honda/` — (panda safety for the UDS logger: `opendbc_repo/opendbc/safety/modes/honda.h`; pandad channel: `openpilot/selfdrive/pandad/xcp_tx_channel.h`) `bosch_longitudinal.py`, `bosch_dwl.py`, `bosch_lead_hold.py`, `bosch_mild_brake.py`, `bosch_lane_change_dip.py`, `bosch_resume_window.py`, `bosch_creep_approach.py`, `bosch_low_speed_brake.py`, `brake_onset.py`, `set_speed.py`, `hill_preview.py`, `bosch_a_radar.py`, `carstate.py`, `carcontroller.py`, `interface.py`, `values.py`, `meps/`; tests in `…/tests/` (110 files) |
 | StarPilot longitudinal + Bosch-A bridge | `openpilot/starpilot/longitudinal/` — `cruise_deadband.py`, `bosch_a_upstream.py`, `honda_bosch_a_long.py`, `human_following.py`, `traffic_personality.py`, `traffic_driving.py`, `chosen_gap.py`, `bosch_a_stop_gap.py`, `follow_distance.py`, `extension.py`, `enhanced_stop.py`, `upstream/force_stop_port.py`, `upstream/planner.py`, `upstream/mpc.py`, `planner_selection.py`; tests in `…/tests/` (120+ files) |
-| StarPilot Honda-side code | `openpilot/starpilot/car/honda/` — `radar.py`, `radar_lead_policy.py`, `xcpd.py`, `xcp_radar_logger.py`, `xcp_radar_assist.py`, `xcp_auto_setup.py`, `enable_bosch_a_xcp.py`, `longitudinal.py`, `drive_with_load_caller.py`, `hill_previewd.py`, `hill_map.py`, `hybrid_analysis/` |
+| StarPilot Honda-side code | `openpilot/starpilot/car/honda/` — `radar.py`, `radar_lead_policy.py`, `xcpd.py`, `xcp_radar_logger.py`, `xcp_radar_assist.py`, `xcp_auto_setup.py`, `enable_bosch_a_xcp.py`, `xcp_tx_channel.py`, `hybrid_uds_logger.py`, `longitudinal.py`, `drive_with_load_caller.py`, `hill_previewd.py`, `hill_map.py`, `hybrid_analysis/` |
 | Planner glue in the app | `openpilot/selfdrive/controls/lib/longitudinal_planner.py`, `…/longitudinal_mpc_lib/long_mpc.py`, `openpilot/selfdrive/car/card.py`, `car_events.py`, `openpilot/selfdrive/selfdrived/selfdrived.py`, `openpilot/selfdrive/monitoring/policy.py`, `openpilot/system/manager/process_config.py`, `openpilot/common/params_keys.h` |
-| On-road UI widgets | `openpilot/starpilot/ui/` — `onroad.py`, `onroad_state.py`, `runtime_snapshot.py`, `onroad_accel_bar.py`, `onroad_accel_layout.py`, `onroad_confidence.py`, `onroad_compact_widgets.py`, `onroad_drive_notes.py`, `onroad_light_stop_timer.py`, `onroad_dm_score.py`, `onroad_bright_video.py`, `path_markers.py`, `camera_color.py`, `appearance_owner.py`, `appearance_preferences.py`, `onroad_map.py`, `navigation_state.py` |
-| StarPort (Android Auto, HUD) | `openpilot/starpilot/system/starport/` — `daemon.py`, `session.py`, `supervisor.py`, `auto_connect.py`, `usb_accessory.py`, `bluez_phone.py`, `head_unit_fixes.py`, `projection_onroad.py`, `projection_layout.py`, `projection_menu.py`, `projection_places.py`, `frame_source.py`, `encoder.py`, `hw_encoder.py`, `hud_status.py`, `hud_symbols.py`, `fuel.py`, `nav_status.py`, `media_audio.py`, `settings.py` |
+| On-road UI widgets | `openpilot/starpilot/ui/` — `onroad.py`, `onroad_state.py`, `runtime_snapshot.py`, `onroad_accel_bar.py`, `onroad_accel_layout.py`, `onroad_confidence.py`, `onroad_compact_widgets.py`, `onroad_drive_notes.py`, `onroad_light_stop_timer.py`, `onroad_dm_score.py`, `onroad_bright_video.py`, `onroad_engine_info.py`, `path_markers.py`, `camera_color.py`, `appearance_owner.py`, `appearance_preferences.py`, `onroad_map.py`, `navigation_state.py` |
+| StarPort (Android Auto, HUD) | `openpilot/starpilot/system/starport/` — `daemon.py`, `session.py`, `supervisor.py`, `auto_connect.py`, `usb_accessory.py`, `bluez_phone.py`, `head_unit_fixes.py`, `projection_onroad.py`, `projection_layout.py`, `projection_menu.py`, `projection_places.py`, `frame_source.py`, `encoder.py`, `hw_encoder.py`, `hud_status.py`, `hud_symbols.py`, `fuel.py`, `power.py`, `nav_status.py`, `media_audio.py`, `settings.py` |
 | Navigation / Soloist / Galaxy / updater | `openpilot/starpilot/navigation/` (`runtime.py`, `owner.py`, `guidance_hold.py`, `mapbox_budget.py`), `…/soloist/`, `…/galaxy/`, `…/software/` (`fast_update.py`) |
 
 **How to verify a claim here**
@@ -503,4 +514,4 @@ A checklist for an AI assistant asked to implement, port, review or explain a ch
 
 ---
 
-*Built from the repository's git history, code and docs on 2026-12-28. If you change the branches, update this file in the same pull request.*
+*Built from the repository's git history, code and docs on 2026-12-29. If you change the branches, update this file in the same pull request.*

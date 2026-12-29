@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from openpilot.starpilot.car.honda import hybrid_uds_logger as hl
-from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_PCM
+from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_PCM
 
 
 def _set_bits(data: bytearray, lo: int, hi: int, value: int) -> None:
@@ -71,7 +71,8 @@ class _FakeSender:
       self.requests.append(did)
       reply = self.replies.get(did, b"\x03\x7f\x22\x31")
       if reply is not None:
-        rx = hl.TARGETS[hl.ECU_BATT][1] if addr == UDS_TX_BATT else hl.TARGETS[hl.ECU_PCM][1]
+        batt = addr == UDS_TX_BATT or (addr == UDS_TX_FUNC and (did >> 8) == 0x20)
+        rx = hl.TARGETS[hl.ECU_BATT][1] if batt else hl.TARGETS[hl.ECU_PCM][1]
         self.out.extend((rx, bus, f) for f in _isotp_frames(reply))
     return True
 
@@ -316,6 +317,53 @@ def test_poll_once_sequence_error():
   assert not res["ok"] and res["err"].startswith("isotp:")
 
 
+def test_poll_once_functional_multi_frame_fc_goes_to_responder_physical_address():
+  clock = _FakeClock()
+  data = bytearray(243)
+  _set_bits(data, 400, 407, 77)
+  sender = _FakeSender({0x202A: _reply(0x202A, bytes(data))})
+  res = hl.poll_once(ecu=hl.ECU_BATT, did=0x202A, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert res["ok"] and res["from"] == 0x18DAF101 and len(res["payload"]) == 246
+  assert sender.sent[0] == (UDS_TX_FUNC, b"\x03\x22\x20\x2a\x00\x00\x00\x00", UDS_BUS)
+  assert sender.sent[1] == (UDS_TX_BATT, hl.FLOW_CONTROL_CTS, UDS_BUS)
+
+
+def test_poll_once_functional_prefers_expected_responder_over_foreign():
+  clock = _FakeClock()
+
+  class _Sender(_FakeSender):
+    def send(self, addr, data, bus):
+      ok = super().send(addr, data, bus)
+      if data[0] == 0x03 and data[1] == 0x22:
+        self.out = [(0x18DAF1EF, bus, f) for f in _isotp_frames(b"\x7f\x22\x31")] + self.out
+      return ok
+
+  sender = _Sender({0x2012: _reply(0x2012, bytes(36))})
+  res = hl.poll_once(ecu=hl.ECU_BATT, did=0x2012, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert res["ok"] and res["from"] == 0x18DAF101
+
+
+def test_poll_once_functional_foreign_only_reply_returned_at_deadline():
+  clock = _FakeClock()
+
+  class _Sender(_FakeSender):
+    def send(self, addr, data, bus):
+      ok = super().send(addr, data, bus)
+      if data[0] == 0x03 and data[1] == 0x22:
+        self.out = [(0x18DAF1EF, bus, f) for f in _isotp_frames(b"\x7f\x22\x31")]
+      return ok
+
+  sender = _Sender({})
+  res = hl.poll_once(ecu=hl.ECU_BATT, did=0x2012, sender=sender, recv_frames=sender.recv_frames, via="func", clock=clock, sleep=clock.sleep)
+  assert not res["ok"] and res["err"] == "nrc_0x31" and res["from"] == 0x18DAF1EF
+
+
+def test_physical_request_addr_maps_response_to_request():
+  assert hl._physical_request_addr(0x18DAF101) == 0x18DA01F1
+  assert hl._physical_request_addr(0x18DAF10E) == 0x18DA0EF1
+  assert hl._physical_request_addr(0x18DAF1EF) == 0x18DAEFF1
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # scheduler, config, log file
 # ---------------------------------------------------------------------------------------------------------------------
@@ -346,14 +394,18 @@ def test_config_enable_disable_and_jobs(tmp_path):
   cfg.write_text(json.dumps({"enabled": False}))
   assert hl.is_enabled(cfg) is False
   cfg.write_text(json.dumps({"enabled": True, "dids": [
-    {"ecu": "batt", "did": "202a", "period_s": 1.5},
+    {"ecu": "batt", "did": "202a", "period_s": 1.5, "via": "func"},
     {"ecu": "pcm", "did": 0x2614, "period_s": 0.5},
     {"ecu": "pcm", "did": "2614", "period_s": 0.01},  # clamped to 0.1 s
+    {"ecu": "pcm", "did": "2613", "period_s": 1.0, "via": "phys"},
     {"ecu": "nope", "did": "202a", "period_s": 1.0},  # unknown ECU skipped
     {"ecu": "batt", "did": "zzzz", "period_s": 1.0},  # bad DID skipped
+    {"ecu": "batt", "did": "2012", "period_s": 1.0, "via": "bogus"},  # bad via skipped
   ]}))
   assert hl.is_enabled(cfg) is True
-  assert hl.load_jobs(cfg) == (hl.Job("batt", 0x202A, 1.5), hl.Job("pcm", 0x2614, 0.5), hl.Job("pcm", 0x2614, 0.1))
+  assert hl.load_jobs(cfg) == (
+    hl.Job("batt", 0x202A, 1.5, "func"), hl.Job("pcm", 0x2614, 0.5), hl.Job("pcm", 0x2614, 0.1), hl.Job("pcm", 0x2613, 1.0, "phys"),
+  )
 
   (tmp_path / "disabled").write_text("")
   assert hl.is_enabled(cfg) is False
@@ -381,8 +433,9 @@ def test_jsonl_log_rotates_and_writes(tmp_path):
 
 def test_make_record():
   job = hl.Job(hl.ECU_BATT, 0x2012, 0.5)
-  ok = hl.make_record(12.3456, job, {"ok": True, "ms": 12.5, "payload": b"\x62\x20\x12" + bytes(36), "err": None})
+  ok = hl.make_record(12.3456, job, {"ok": True, "ms": 12.5, "payload": b"\x62\x20\x12" + bytes(36), "err": None, "from": 0x18DAF101}, via="func")
   assert ok["t"] == 12.346 and ok["ecu"] == "batt" and ok["did"] == "2012" and ok["ok"] is True
+  assert ok["via"] == "func" and ok["from"] == "18daf101"
   assert ok["raw"] == ("622012" + "00" * 36) and ok["dec"]["soc_pct"] == 0
   bad = hl.make_record(1.0, job, {"ok": False, "ms": 500.0, "payload": None, "err": "timeout"})
   assert bad == {"t": 1.0, "ecu": "batt", "did": "2012", "ok": False, "ms": 500.0, "err": "timeout"}
@@ -445,6 +498,11 @@ def test_run_logs_ok_and_failed_polls(tmp_path):
   assert all(r["ok"] and r["dec"]["soc_pct"] == 33 for r in by_did["202a"])
   assert all(not r["ok"] and r["err"] == "nrc_0x31" and r["raw"] == "7f2231" for r in by_did["2681"])
   assert all(len(v) >= 3 for v in by_did.values())
+  # "auto" alternates functional and physical requests; the responder is logged
+  assert {r["via"] for r in recs} == {"func", "phys"}
+  assert all(r["from"] == ("18daf101" if r["ecu"] == "batt" else "18daf10e") for r in recs if r["ok"])
+  assert any(s[0] == UDS_TX_FUNC for s in sender.sent)
+  assert any(s[0] in (UDS_TX_BATT, UDS_TX_PCM) for s in sender.sent)
   # flow control was sent for the multi-frame 202A replies, on the HV battery ECU address, bus 1 only
   fcs = [s for s in sender.sent if s[1] == hl.FLOW_CONTROL_CTS]
   assert fcs and all(s == (UDS_TX_BATT, hl.FLOW_CONTROL_CTS, UDS_BUS) for s in fcs)

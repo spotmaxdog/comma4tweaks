@@ -57,9 +57,9 @@ def draw_gear(cx: float, cy: float, radius: float, color: rl.Color) -> None:
 def draw_bars(left: float, y: float, width: float, height: float, large: bool,
               rpm: float | None, engine_kw: float | None, electric_kw: float | None) -> None:
   """Three bars along the bottom: engine speed (purple), the engine (orange, grows right from the left), and the battery (grows right when assisting, left when charging or regening)."""
-  bar_h = 8 if large else 3
-  gap = 5 if large else 2
-  bottom = 8 if large else 3
+  bar_h = 16 if large else 3
+  gap = 6 if large else 2
+  bottom = 10 if large else 3
   left_i, w_i = int(round(left)), int(round(width))
   mid_i = left_i + w_i // 2
   battery_y = int(round(y + height - bottom - bar_h))
@@ -83,7 +83,8 @@ def draw_bars(left: float, y: float, width: float, height: float, large: bool,
         rl.draw_rectangle(mid_i, battery_y, half, bar_h, rl.Color(*ASSIST_COLOR))
       else:
         rl.draw_rectangle(mid_i - half, battery_y, half, bar_h, rl.Color(*CHARGE_COLOR))
-  rl.draw_rectangle(mid_i, battery_y, 1, bar_h, rl.Color(255, 255, 255, 110))
+  tick_w = 2 if large else 1
+  rl.draw_rectangle(mid_i - tick_w // 2, battery_y, tick_w, bar_h, rl.Color(255, 255, 255, 110))
 
 
 def render_engine_info(fonts, state, center_shift=0):

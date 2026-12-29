@@ -212,7 +212,7 @@ for _profile, _geometry in {"large": (280, 100, 640, 540), "compact": (112, 48, 
 
 ENGINE_WIDGET = "engine_info"
 # Large default sits directly above the turn card (1230, 355) with a 10 px gap; the AA layout stacks it the same way.
-for _profile, _geometry in {"large": (340, 116, 1230, 229), "compact": (150, 50, 180, 120)}.items():
+for _profile, _geometry in {"large": (340, 150, 1230, 195), "compact": (150, 50, 180, 120)}.items():
   _engine_widget = _widget("Engine", ENGINE_WIDGET, *_geometry)
   _engine_widget["default"]["enabled"] = True  # the owner asked for it on the Android Auto screen (2026-12-28)
   _engine_widget["note"] = "Engine speed, instantaneous mpg, the lockup clutch and the engine/battery power split. Display only."
@@ -480,7 +480,7 @@ def customization_metadata():
 
 
 def default_document():
-  return {"version": 23, "clock24Hour": False, "reduceMotion": False, "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
+  return {"version": 24, "clock24Hour": False, "reduceMotion": False, "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
           "widgetColors": {profile: {} for profile in PROFILES}, "layouts": {
     profile: {key: {**widget["default"], **({"size": WIDGET_SIZES[key][profile][1]} if key in WIDGET_SIZES else {})}
               for key, widget in data["widgets"].items()}
@@ -587,7 +587,7 @@ def migrate_confirmation_layout(layout, profile, widgets, bounds, *, extra_heigh
 
 
 def validate_document(value):
-  if type(value) is not dict or type(value.get("version")) is not int or value["version"] not in range(1, 24):
+  if type(value) is not dict or type(value.get("version")) is not int or value["version"] not in range(1, 25):
     raise ValueError("Invalid customization version")
   if value["version"] < 16:
     # Version 16 folded the separate speed limit actions widget into the speed limit sign.
@@ -909,6 +909,12 @@ def validate_document(value):
       old_position = (640, 344) if profile == 'large' else (154, 0)
       if (description['x'], description['y']) == old_position:
         description['y'] = data['widgets'][MODE_WIDGET]['default']['y']
+    if value['version'] < 24 and profile == 'large':
+      # The engine widget grew for its power bars; keep a saved stack above the turn card.
+      engine = result['layouts'][profile][ENGINE_WIDGET]
+      if (engine['x'], engine['y']) == (1230, 229):
+        default = data['widgets'][ENGINE_WIDGET]['default']
+        engine.update(x=default['x'], y=default['y'])
     if value['version'] < 11:
       for key, old in old_defaults[profile].items():
         saved = result['layouts'][profile][key]

@@ -25,6 +25,7 @@ DOCUMENT_PATH = DATA_DIR / 'layouts/document.json'
 # Layouts saved before these widgets existed gain them with their defaults.
 NAV_CARD, NAV_MAP = 'nav_card', 'nav_map'
 ENGINE_STACK_GAP = 10  # pixels between the engine widget and the turn card below it
+OLD_ENGINE_HEIGHT = 116  # the engine widget before its power bars
 SCALED_WIDGETS = (NAV_CARD, 'pip_left', 'pip_right')
 NAV_HOME, NAV_WORK = 'nav_home', 'nav_work'
 FAVORITE_WIDGETS = (NAV_HOME, NAV_WORK)
@@ -294,6 +295,13 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
   bounds = metadata['bounds']
   for key, widget in metadata['widgets'].items():
     placement = result['widgets'][key]
+    if key == ENGINE_WIDGET and type(placement) is dict:
+      # The engine widget grew for its power bars: a saved stack above the turn card stays stacked.
+      card = result['widgets'].get(NAV_CARD)
+      if (type(card) is dict and all(type(card.get(field)) in (int, float) for field in ('x', 'y')) and
+          all(type(placement.get(field)) in (int, float) for field in ('x', 'y')) and
+          placement['x'] == card['x'] and placement['y'] == card['y'] - OLD_ENGINE_HEIGHT - ENGINE_STACK_GAP):
+        placement['y'] = card['y'] - widget['height'] - ENGINE_STACK_GAP
     if key == UNIDEN_WIDGET and type(placement) is dict:
       placement = result['widgets'][key] = uniden_display(placement)
     if key in DISPLAY_WIDGETS and type(placement) is dict:

@@ -6,12 +6,16 @@ JSON line per poll to /data/hybrid_uds/hybrid-<date>.jsonl: the raw reply plus t
 published OBDb/Pelican layouts (HV battery ECU, 0x18DA01F1 -> 0x18DAF101). The PCM 26xx blocks have no
 verified layouts yet; their raw bytes are logged so they can be decoded offline.
 
+Requests go either physically (to the ECU's own request address) or functionally (0x18DB33F1, answered by
+whichever ECU on the powertrain bus owns the DID; the responder's address is logged as "from"). The default
+"auto" mode alternates between the two so one drive tests both paths.
+
 Only Mode 22 reads and ISO-TP flow control (CTS) are ever sent; the panda safety hook
-(opendbc/safety/modes/honda.h) rejects anything else to these two addresses. The logger never opens a
+(opendbc/safety/modes/honda.h) rejects anything else to these addresses. The logger never opens a
 non-default session and never touches security access.
 
 Config: /data/hybrid_uds/config.json (optional)
-  {"enabled": true, "dids": [{"ecu": "batt"|"pcm", "did": "202a", "period_s": 2.0}, ...]}
+  {"enabled": true, "dids": [{"ecu": "batt"|"pcm", "did": "202a", "period_s": 2.0, "via": "auto"|"func"|"phys"}, ...]}
 Missing file = defaults below, enabled. An empty /data/hybrid_uds/disabled file or "enabled": false turns the
 daemon off.
 """
@@ -25,7 +29,7 @@ import threading
 import time
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_PCM, XcpTxSender
+from openpilot.starpilot.car.honda.xcp_tx_channel import UDS_BUS, UDS_TX_BATT, UDS_TX_FUNC, UDS_TX_PCM, XcpTxSender
 
 ECU_BATT = "batt"
 ECU_PCM = "pcm"
@@ -52,11 +56,15 @@ FLOW_CONTROL_CTS = b"\x30\x00\x00\x00\x00\x00\x00\x00"
 REQUEST_PAD = b"\x00\x00\x00\x00"
 
 
+VIA_MODES = ("auto", "func", "phys")
+
+
 @dataclass(frozen=True)
 class Job:
   ecu: str
   did: int
   period_s: float
+  via: str = "auto"  # "auto" alternates physical and functional requests; "func" = 0x18DB33F1; "phys" = ECU address
 
 
 # HV battery ECU: validated on a 2018 Accord Hybrid (OBDb/Honda-Accord-Hybrid test cases).
@@ -78,9 +86,13 @@ DEFAULT_DIDS: tuple[Job, ...] = (
   Job(ECU_PCM, 0x2610, 5.0),
   Job(ECU_PCM, 0x2611, 5.0),
   Job(ECU_PCM, 0x2612, 5.0),
-  Job(ECU_PCM, 0x2613, 5.0),
   Job(ECU_PCM, 0x2620, 5.0),
   Job(ECU_PCM, 0x2621, 5.0),
+  # Control DIDs the 2018 PCM is documented to answer (OBDb 2018 command support); they tell physical and
+  # functional addressing apart when the 26xx blocks stay silent.
+  Job(ECU_PCM, 0xF181, 10.0),  # application software identification
+  Job(ECU_PCM, 0x2240, 10.0),  # battery distance
+  Job(ECU_PCM, 0x2613, 10.0),  # A/C power
 )
 
 
@@ -258,51 +270,92 @@ def build_request(did: int) -> bytes:
   return bytes([0x03, 0x22, (did >> 8) & 0xFF, did & 0xFF]) + REQUEST_PAD
 
 
-def poll_once(*, ecu: str, did: int, sender, recv_frames, clock=time.monotonic, sleep=time.sleep,
+def _is_uds_response_addr(addr: int) -> bool:
+  return 0x18DAF100 <= addr <= 0x18DAF1FF
+
+
+def _physical_request_addr(rx_addr: int) -> int:
+  """ISO 15765-4 normal fixed addressing: response 0x18DAF1<SA> -> request 0x18DA<SA>F1."""
+  return 0x18DA00F1 + ((rx_addr << 8) & 0xFF00)
+
+
+def _classify(msg: bytes, did: int) -> tuple[str, str | None]:
+  if len(msg) >= 3 and msg[0] == 0x7F:
+    if msg[2] == 0x78:
+      return "pending", None
+    return "nrc", f"nrc_0x{msg[2]:02x}"
+  hi, lo = (did >> 8) & 0xFF, did & 0xFF
+  if len(msg) >= 3 and msg[0] == 0x62 and msg[1] == hi and msg[2] == lo:
+    return "ok", None
+  return "other", None
+
+
+def poll_once(*, ecu: str, did: int, sender, recv_frames, via: str = "phys", clock=time.monotonic, sleep=time.sleep,
               request_timeout_s: float = REQUEST_TIMEOUT_S, cf_timeout_s: float = CF_TIMEOUT_S,
               pending_timeout_s: float = PENDING_TIMEOUT_S) -> dict:
-  """One Mode 22 request and its reply. Returns {"ok", "ms", "payload", "err"}.
+  """One Mode 22 request and its reply. Returns {"ok", "ms", "payload", "err", "from"}.
 
   recv_frames() returns a list of (address, src, data) raw CAN frames; frames are consumed until the reply is
-  complete, a negative reply arrives, or the deadline passes.
+  complete, a negative reply arrives, or the deadline passes. via="phys" sends to the ECU's own request
+  address and only accepts its reply; via="func" broadcasts to 0x18DB33F1 and accepts any 0x18DAF1xx
+  responder (the expected ECU's reply wins; another ECU's reply is kept only as a fallback at the deadline).
   """
-  tx_addr, rx_addr = TARGETS[ecu]
-  rx = IsoTpReassembler()
+  expected_rx = TARGETS[ecu][1]
+  if via == "func":
+    tx_addr = UDS_TX_FUNC
+  elif via == "phys":
+    tx_addr = TARGETS[ecu][0]
+  else:
+    raise ValueError(f"unknown via {via!r}")
+  rxs: dict[int, IsoTpReassembler] = {}
+  fc_sent: set[int] = set()
   recv_frames()  # drop anything stale from an earlier poll
   start = clock()
   if not sender.send(tx_addr, build_request(did), UDS_BUS):
-    return {"ok": False, "ms": 0.0, "payload": None, "err": "send_failed"}
+    return {"ok": False, "ms": 0.0, "payload": None, "err": "send_failed", "from": None}
   deadline = start + request_timeout_s
-  fc_sent = False
-  hi, lo = (did >> 8) & 0xFF, did & 0xFF
+  foreign: dict | None = None
   while True:
-    now = clock()
     for addr, src, data in recv_frames():
-      if src != UDS_BUS or addr != rx_addr or not data:
+      if src != UDS_BUS or not data:
         continue
-      if (data[0] >> 4) == 1 and not fc_sent:  # first frame: send flow control (CTS) at once
-        sender.send(tx_addr, FLOW_CONTROL_CTS, UDS_BUS)
-        fc_sent = True
+      if via == "phys":
+        if addr != expected_rx:
+          continue
+      elif not _is_uds_response_addr(addr):
+        continue
+      if (data[0] >> 4) == 1 and addr not in fc_sent:  # first frame: send flow control (CTS) at once
+        fc_addr = _physical_request_addr(addr) if via == "func" else tx_addr
+        sender.send(fc_addr, FLOW_CONTROL_CTS, UDS_BUS)
+        fc_sent.add(addr)
         deadline = max(deadline, clock() + cf_timeout_s)
+      rx = rxs.setdefault(addr, IsoTpReassembler())
       try:
         msg = rx.feed(data)
       except IsoTpError as e:
-        return {"ok": False, "ms": round((clock() - start) * 1000.0, 1), "payload": None, "err": f"isotp: {e}"}
+        if addr == expected_rx:
+          return {"ok": False, "ms": round((clock() - start) * 1000.0, 1), "payload": None, "err": f"isotp: {e}", "from": addr}
+        continue
       if msg is None:
         continue
       ms = round((clock() - start) * 1000.0, 1)
-      if msg[0] == 0x7F and len(msg) >= 3:
-        if msg[2] == 0x78:  # response pending: keep waiting
-          deadline = clock() + pending_timeout_s
-          rx.reset()
-          continue
-        return {"ok": False, "ms": ms, "payload": msg, "err": f"nrc_0x{msg[2]:02x}"}
-      if len(msg) < 3 or msg[0] != 0x62 or msg[1] != hi or msg[2] != lo:
-        rx.reset()  # reply for some other request; keep waiting for ours
+      kind, err = _classify(msg, did)
+      if kind == "pending":  # response pending: keep waiting
+        deadline = clock() + pending_timeout_s
+        rx.reset()
         continue
-      return {"ok": True, "ms": ms, "payload": msg, "err": None}
+      if kind == "other":  # reply for some other request; keep waiting for ours
+        rx.reset()
+        continue
+      result = {"ok": kind == "ok", "ms": ms, "payload": msg, "err": err, "from": addr}
+      if addr == expected_rx:
+        return result
+      if foreign is None:
+        foreign = result
     if clock() >= deadline:
-      return {"ok": False, "ms": round((clock() - start) * 1000.0, 1), "payload": None, "err": "timeout"}
+      if foreign is not None:
+        return foreign
+      return {"ok": False, "ms": round((clock() - start) * 1000.0, 1), "payload": None, "err": "timeout", "from": None}
     sleep(RX_SLEEP_S)
 
 
@@ -366,11 +419,12 @@ def load_jobs(path: Path | None = None) -> tuple[Job, ...]:
       ecu = str(entry["ecu"])
       did = int(str(entry["did"]), 16) if isinstance(entry["did"], str) else int(entry["did"])
       period = float(entry.get("period_s", 1.0))
+      via = str(entry.get("via", "auto"))
     except Exception:
       continue
-    if ecu not in TARGETS or not 0 <= did <= 0xFFFF:
+    if ecu not in TARGETS or not 0 <= did <= 0xFFFF or via not in VIA_MODES:
       continue
-    jobs.append(Job(ecu, did, max(period, 0.1)))
+    jobs.append(Job(ecu, did, max(period, 0.1), via))
   if not jobs:
     cloudlog.warning(f"hybrid_uds: no valid DIDs in {path}, using defaults")
     return DEFAULT_DIDS
@@ -421,8 +475,12 @@ class JsonlLog:
         pass
 
 
-def make_record(now_s: float, job: Job, res: dict) -> dict:
+def make_record(now_s: float, job: Job, res: dict, via: str | None = None) -> dict:
   rec: dict = {"t": round(now_s, 3), "ecu": job.ecu, "did": f"{job.did:04x}", "ok": bool(res["ok"]), "ms": res["ms"]}
+  if via is not None:
+    rec["via"] = via
+  if res.get("from") is not None:
+    rec["from"] = f"{res['from']:08x}"
   payload = res.get("payload")
   if payload is not None:
     rec["raw"] = bytes(payload).hex()
@@ -461,6 +519,7 @@ def run(*, messaging_mod=None, stop_event: threading.Event | None = None, sender
   sock = messaging_mod.sub_sock("can")
   recv_frames = _make_can_reader(messaging_mod, sock)
   stats: dict[tuple[str, str], list[int]] = {}
+  attempts: dict[int, int] = {}
   next_summary = clock() + summary_every_s
   cloudlog.info(f"hybrid_uds: logging {len(jobs)} DIDs on bus {UDS_BUS}")
   try:
@@ -472,8 +531,11 @@ def run(*, messaging_mod=None, stop_event: threading.Event | None = None, sender
         sleep(min(IDLE_SLEEP_S, sched.wait_s(now)))
         continue
       job = jobs[idx]
-      res = poll_once(ecu=job.ecu, did=job.did, sender=sender, recv_frames=recv_frames, clock=clock, sleep=sleep)
-      log.write(make_record(clock(), job, res))
+      n = attempts.get(idx, 0)
+      attempts[idx] = n + 1
+      via = job.via if job.via != "auto" else ("func" if n % 2 == 0 else "phys")
+      res = poll_once(ecu=job.ecu, did=job.did, sender=sender, recv_frames=recv_frames, via=via, clock=clock, sleep=sleep)
+      log.write(make_record(clock(), job, res, via=via))
       failed = res["err"] in ("timeout", "send_failed")
       sched.mark(idx, clock(), min_period_s=FAIL_BACKOFF_S if failed else 0.0)
       st = stats.setdefault((job.ecu, f"{job.did:04x}"), [0, 0])

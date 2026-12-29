@@ -60,12 +60,14 @@ int main() {
   };
   b = with_addr(0x18DA01F1, 1); CHECK(parse_xcp_tx(b.data(), b.size(), T, &f) && f.addr == 0x18DA01F1 && f.bus == 1);
   b = with_addr(0x18DA0EF1, 1); CHECK(parse_xcp_tx(b.data(), b.size(), T, &f) && f.addr == 0x18DA0EF1 && f.bus == 1);
+  b = with_addr(0x18DB33F1, 1); CHECK(parse_xcp_tx(b.data(), b.size(), T, &f) && f.addr == 0x18DB33F1 && f.bus == 1);
+  b = with_addr(0x18DB33F1, 0); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // bus 0
   b = with_addr(0x18DA01F1, 0); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // bus 0
   b = with_addr(0x18DA0EF1, 2); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // bus 2
   b = with_addr(0x18DA10F1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // 0x18DA10F1 not allowed
   b = with_addr(0x18DA0DF1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // 0x18DA0DF1 not allowed
   b = with_addr(0x18DAF101, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // response addr not allowed
-  b = with_addr(0x18DB33F1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // functional addr not allowed
+  b = with_addr(0x18DBEFF1, 1); CHECK(!parse_xcp_tx(b.data(), b.size(), T, &f));   // other functional addr not allowed
 
   CHECK(std::strstr(xcp_tx_default_path(), "honda_xcp_tx.sock") != nullptr);
   std::printf("test_xcp_tx_parse: all checks passed\n");

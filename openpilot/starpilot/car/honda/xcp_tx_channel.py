@@ -18,11 +18,12 @@ import time
 # Must equal XCP_CTO / XCP_BUS in xcp_radar_logger.py (a test asserts it).
 XCP_CTO = 0x1EC00079
 XCP_BUS = 1
-# Read-only UDS Mode 22 targets on the same channel (must equal UDS_TX_BATT / UDS_TX_PCM in xcp_tx_channel.h).
+# Read-only UDS Mode 22 targets on the same channel (must equal UDS_TX_* in xcp_tx_channel.h).
 UDS_TX_BATT = 0x18DA01F1  # HV battery ECU; replies arrive on 0x18DAF101
 UDS_TX_PCM = 0x18DA0EF1   # PCM; replies arrive on 0x18DAF10E
+UDS_TX_FUNC = 0x18DB33F1  # functional Mode 22 reads; any ECU on the bus may answer
 UDS_BUS = XCP_BUS
-ALLOWED_TX_ADDRS = (XCP_CTO, UDS_TX_BATT, UDS_TX_PCM)
+ALLOWED_TX_ADDRS = (XCP_CTO, UDS_TX_BATT, UDS_TX_PCM, UDS_TX_FUNC)
 
 _MAGIC = b"XTX1"
 _FMT = "<4sQIBB8s"

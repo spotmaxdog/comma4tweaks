@@ -22,6 +22,7 @@
 constexpr uint32_t XCP_TX_CTO = 0x1EC00079;    // must equal XCP_CTO in xcp_radar_logger.py
 constexpr uint32_t UDS_TX_BATT = 0x18DA01F1;  // HV battery ECU, must equal UDS_TX_BATT in xcp_tx_channel.py
 constexpr uint32_t UDS_TX_PCM = 0x18DA0EF1;   // PCM, must equal UDS_TX_PCM in xcp_tx_channel.py
+constexpr uint32_t UDS_TX_FUNC = 0x18DB33F1;  // functional Mode 22 reads, must equal UDS_TX_FUNC in xcp_tx_channel.py
 constexpr uint8_t XCP_TX_BUS = 1;             // must equal XCP_BUS in xcp_radar_logger.py
 constexpr size_t XCP_TX_SIZE = 26;
 constexpr uint64_t XCP_TX_STALE_NS = 1000000000ULL;  // same 1 s cutoff the sendcan path uses
@@ -35,7 +36,7 @@ struct XcpTxFrame {
 };
 
 inline bool xcp_tx_addr_allowed(uint32_t addr) {
-  return (addr == XCP_TX_CTO) || (addr == UDS_TX_BATT) || (addr == UDS_TX_PCM);
+  return (addr == XCP_TX_CTO) || (addr == UDS_TX_BATT) || (addr == UDS_TX_PCM) || (addr == UDS_TX_FUNC);
 }
 
 inline bool parse_xcp_tx(const uint8_t *buf, size_t n, uint64_t now_mono_ns, XcpTxFrame *out) {
